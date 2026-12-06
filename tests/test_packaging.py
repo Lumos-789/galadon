@@ -128,6 +128,23 @@ class ZipInstallTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn('"ok": true', proc.stdout)
 
+    def test_bytecode_in_the_template_tree_is_never_rendered(self) -> None:
+        # pip compiles every .py it installs, the plugin layout's `__main__.py`
+        # included, so a pip-installed CLI copied a stale .pyc into each project.
+        package = self.plain / "layouts" / "plugin" / "python" / "src" / "{{PACKAGE}}"
+        cache = package / "__pycache__"
+        cache.mkdir()
+        (cache / "__main__.cpython-314.pyc").write_bytes(b"bytecode")
+        (package / "stray.pyc").write_bytes(b"bytecode")
+
+        project = self.render("plugin", "python")
+
+        self.assertTrue((project / "src" / "demo" / "__main__.py").is_file())
+        self.assertEqual(
+            [path.relative_to(project).as_posix() for path in project.rglob("*") if _is_bytecode(path)],
+            [],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

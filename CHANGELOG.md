@@ -2,7 +2,7 @@
 
 ## 0.3.9
 
-A review of the 0.3.8 code found more to fix; the first batch is in here.
+A review of the 0.3.8 code found more to fix; all of it is in here.
 
 - `npm test` passes on a clean checkout. It could not: the packaging test
   modelled the `files` entries with a bare directory walk, so it counted the
@@ -58,10 +58,52 @@ A review of the 0.3.8 code found more to fix; the first batch is in here.
   what the command had started went on writing into the project. The command
   runs in a session of its own now, and a timeout — or a Ctrl-C — takes the
   whole process group down. The exit code is still 124.
+- A pip-installed CLI no longer renders a stale `.pyc` into every `plugin`
+  project. pip compiles the templates when it installs the package, and the
+  renderer copied everything under a template directory, so each new project
+  started with a `__pycache__` it never asked for.
+- Python 3.9 gets one line instead of a traceback. The adapters evaluate
+  `str | None` while they are imported, so every command died in a
+  `TypeError`; `bin/galadon` runs whatever `python3` comes first on `PATH`,
+  and the `python3` macOS ships is 3.9. The entry point checks the version
+  first, names the interpreter and its version, and exits with 69.
+- The `ssh` adapter's drift hint names its command again. The hint sat in
+  double quotes, so bash ran `galadon bootstrap --env <env>` as a command
+  substitution: two syntax errors, and "run  to converge the unit" without
+  the command.
+- Errors are no longer prefixed twice. Eleven messages from the release layer
+  carried `galadon: ` themselves and the CLI added its own, so a held deploy
+  lock read "galadon: galadon: another deployment holds …". The same text is
+  `rollback.error` in the release record when a rollback fails.
+- The bundled example no longer leaves bytecode in its own tree. Its checks
+  compiled the sources, and the ship guard then refused the release for
+  uncommitted `__pycache__` files. The checks parse and run without writing
+  bytecode now, and the example's README says which commands write what.
+- `galadon --help` names all three records `new` archives. It listed the
+  release and check records and left out the retro.
+- The READMEs match the CLI again:
+  - The multi-environment example was missing `user`, which the `ssh` adapter
+    requires, so a reader who copied it was refused by every command. Both
+    READMEs show it, and a test loads every `deploy:` block they show.
+  - A new Upgrading section covers the `tools:` block that 0.2.0 to 0.3.0
+    wrote into `galadon.yaml`. Since 0.3.1 the loader rejects it as an
+    unknown top-level key, so every command in such a project failed after
+    the upgrade until the block is deleted.
+  - `ship --dry-run` was documented as printing "every reason a real ship
+    would refuse". It prints what the loop can see up front; the checks and
+    the adapter's `preflight` run in a real ship only. The READMEs, the skill
+    and the flag's help say so.
+  - The `local` adapter section now says that `ship` only switches `current`,
+    starts nothing and probes at once, and that a project without
+    `deploy.artifact` ships a placeholder file. The remote section says that
+    a rollback puts the previous code back and never undoes a migration.
 - Tests: `run_shell` had no direct tests; it has them for output that is not
   UTF-8, a timeout, the exit code and an interrupt. The rollback that a later
   release superseded is covered on the local adapter, on the bash the `ssh`
-  adapter sends, and through the CLI.
+  adapter sends, and through the CLI. The README examples, the bundled
+  example's full sequence, the drift hint (the preflight script runs for real
+  now), the version gate, the single error prefix and the template bytecode
+  each have a test.
 
 ## 0.3.8
 

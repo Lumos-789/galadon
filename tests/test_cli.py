@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import fcntl
+import io
 import json
 import shutil
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 import yaml
@@ -14,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from galadon.cli import main  # noqa: E402
 from helpers import ProbeServer, commit_all, git, head, run, set_probe  # noqa: E402
 
 
@@ -196,7 +199,9 @@ class GaladonCliTests(unittest.TestCase):
                     fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
             self.assertEqual(code, 2, out + err)
-            self.assertIn("another deployment holds", err)
+            self.assertEqual(
+                err.splitlines()[-1], f"galadon: another deployment holds {lock_path.resolve()}"
+            )
             releases = self.project / ".galadon" / "deploy" / "releases"
             self.assertFalse(releases.exists() and any(releases.iterdir()))
         finally:
@@ -373,6 +378,18 @@ class GaladonCliTests(unittest.TestCase):
         code, _out, err = run("new", "--path", str(self.project))
         self.assertEqual(code, 2)
         self.assertIn("still in build", err)
+
+    def test_new_help_names_everything_it_archives(self) -> None:
+        # `new` has taken the retro along since 0.3.8; its help listed two of the three.
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as stopped:
+                main(["--help"])
+        self.assertEqual(stopped.exception.code, 0)
+        self.assertIn(
+            "archiving the check record, the release record and the retro",
+            " ".join(out.getvalue().split()),
+        )
 
     def test_check_failure_returns_nonzero_and_keeps_verify_phase(self) -> None:
         self.write_spec()

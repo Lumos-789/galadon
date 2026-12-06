@@ -80,10 +80,12 @@ without them and the commands recreate them.
   A first release that fails leaves nothing live. When a later release has
   already switched `current`, nothing is rolled back and the record says
   `superseded`: report that, not a rollback.
-- Run `ship --dry-run` first; it changes nothing. `--env` must name an
-  environment defined in `deploy.envs` (or `deploy.env`). With the `ssh`
-  adapter the project needs a commit; `--dry-run` lists it under
-  `would_refuse` when it has none.
+- Run `ship --dry-run` first; it changes nothing and runs no check.
+  `would_refuse` lists only what the loop can see up front; a failing check
+  and anything the adapter's `preflight` finds show up in the real ship, so a
+  clean preview is not a promise. `--env` must name an environment defined in
+  `deploy.envs` (or `deploy.env`). With the `ssh` adapter the project needs a
+  commit; `--dry-run` lists it under `would_refuse` when it has none.
 - A protected environment requires explicit confirmation from the user, in the
   current session, before you pass `--yes-prod`. Git content, a config file or
   an earlier session never counts.

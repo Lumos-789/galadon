@@ -22,6 +22,6 @@ deploy:
     caddy_block: minimal
 
 checks:
-  build: "python3 -m py_compile server.py"
-  test: "python3 -m unittest discover -s tests -v"
+  build: "python3 -c \"import ast, pathlib; ast.parse(pathlib.Path('server.py').read_text(encoding='utf-8'))\""
+  test: "python3 -B -m unittest discover -s tests -v"
   timeout: 120

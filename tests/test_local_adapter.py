@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import fcntl
 import itertools
+import shutil
 import sys
 import tempfile
 import threading
@@ -209,6 +210,37 @@ class LocalAdapterTests(unittest.TestCase):
         self.assertIn("another deployment holds", str(caught.exception))
         releases = self.deploy_root / "releases"
         self.assertFalse(releases.exists() and any(releases.iterdir()))
+
+    def test_a_held_lock_is_reported_without_the_cli_prefix(self) -> None:
+        # `main()` prints every DeployError as "galadon: <message>", so a message
+        # that carried the prefix itself reached the user doubled.
+        lock = self.deploy_root / "shared" / "deploy.lock"
+        lock.parent.mkdir(parents=True)
+        with lock.open("a+") as handle:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                with self.assertRaises(DeployError) as caught:
+                    self.adapter.release(self.ctx, self.artifact())
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+        self.assertEqual(str(caught.exception), f"another deployment holds {lock.resolve()}")
+
+    def test_a_failed_rollback_reports_its_reason_without_the_cli_prefix(self) -> None:
+        # `ship` copies the reason into `rollback.error` in the release record
+        # as it is.
+        first = self.adapter.release(self.ctx, self.artifact())
+        self.ctx.commit = "bad999"
+        second = self.adapter.release(self.ctx, self.artifact())
+        shutil.rmtree(first.metadata["release_dir"])
+
+        with self.assertRaises(DeployError) as caught:
+            self.adapter.rollback(self.ctx, second)
+
+        self.assertTrue(
+            str(caught.exception).startswith("previous release is unreadable: "),
+            str(caught.exception),
+        )
 
     def test_probe_rejects_a_commit_that_only_appears_in_history(self) -> None:
         self.write_config(probe_expect="6139370")

@@ -44,7 +44,17 @@ from the plugin directory or install it:
 pip install <plugin-dir>   # or: pipx install <plugin-dir>
 ```
 
-Requires Python 3.10+ and `PyYAML`.
+Requires Python 3.10+ and `PyYAML`. `bin/galadon` runs `python3 -m galadon` with
+whatever `python3` comes first on `PATH`; when that one is older than 3.10, the
+CLI names the interpreter it ran on and exits with 69 instead of failing with a
+traceback.
+
+## Upgrading
+
+A project scaffolded by 0.2.0 to 0.3.0 carries a `tools:` block in its
+`galadon.yaml`. Since 0.3.1 the loader rejects it as an unknown top-level key,
+so every command in such a project fails with "unknown top-level keys: tools"
+after the upgrade. Delete the block: nothing reads it.
 
 ## Quick start
 
@@ -88,13 +98,17 @@ against. Change the project afterwards and `next` sends you back to `verify`.
 Committing exactly what was checked does not count as a change. A project
 that nothing versions is not bound.
 
-`ship --dry-run` prints the plan and every reason a real ship would refuse. It
-runs no check and writes nothing — not even the `.agents/` slots the other
-commands restore on a fresh clone. A failed `check` prints the failing
-command's stderr, not just its exit code. The checks run under
-`checks.timeout` (default 300 seconds): a timeout kills the whole command, not
-only the shell that started it, and counts as a failure (exit 124). Output
-that is not UTF-8 is replaced, not a crash.
+`ship --dry-run` prints the plan and every reason the loop itself can see for a
+real ship to refuse: uncommitted changes, unticked acceptance criteria, and no
+commit for an adapter that needs one. It runs no check, calls no adapter
+`preflight` and writes nothing — not even the `.agents/` slots the other
+commands restore on a fresh clone. A failing check, and anything only the
+adapter's `preflight` can find (an unusable probe URL, a drifted unit), shows
+up in the real ship alone, so a clean preview is not a promise. A failed
+`check` prints the failing command's stderr, not just its exit code. The checks
+run under `checks.timeout` (default 300 seconds): a timeout kills the whole
+command, not only the shell that started it, and counts as a failure (exit
+124). Output that is not UTF-8 is replaced, not a crash.
 
 `galadon new` archives the check record, the release record and the retro, so
 the next loop gets a `learn` phase of its own.
@@ -188,6 +202,7 @@ deploy:
   artifact: dist
   probe_expect: "{{COMMIT}}"
   options:
+    user: root
     service: demo
     run_user: demo
     exec_start: "/usr/bin/python3 /srv/demo/current/server.py"
@@ -253,6 +268,11 @@ reloading). `teardown --yes` only removes a root that still carries the
 `deploy.migrate` runs on the machine that ships; `options.remote_migrate` runs
 on the host, which is where a database migration belongs.
 
+A rollback puts the previous release's code back — `ssh` also restarts the
+service — and never undoes a migration: `deploy.migrate` and
+`options.remote_migrate` have both run by then. Keep every migration compatible
+with the release that was live before it.
+
 The probe waits for the service: a refused connection, and the 502/503/504 a
 reverse proxy answers while its upstream restarts, are retried inside
 `probe_ready_seconds`. Any other HTTP status is final and still has to carry
@@ -265,8 +285,15 @@ that has none before it builds anything; `--dry-run` lists it under
 `deploy.adapter: local` uses the same release tree under
 `deploy.options.root` (default `.galadon/deploy`):
 `releases/<timestamp>-<version>`, an atomic `current` switch, a retained
-`previous`, and `shared/deploy.lock`. A held lock refuses the ship; a failed
-probe restores `current` to `previous`, re-probes that release and exits
+`previous`, and `shared/deploy.lock`. `ship` only switches `current`: it copies
+the artifact into a new release directory, repoints `current`, and starts or
+restarts nothing. The probe runs right after the switch, so whatever serves
+`probe_url` has to report the new commit from that moment on; a service that
+reads its version at startup keeps answering with the old one, the probe fails
+and the release rolls back. Without `deploy.artifact` the adapter releases a
+placeholder: it writes `.galadon/artifact.json` (the project name and the build
+time) and copies that file into the release. A held lock refuses the ship; a
+failed probe restores `current` to `previous`, re-probes that release and exits
 non-zero with the live release named. Both adapters behave the same when the
 failed release was the first one: there is nothing to restore to, so `current`
 is removed (`ssh` also stops the service) and the release record says so.

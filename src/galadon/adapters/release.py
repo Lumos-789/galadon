@@ -63,16 +63,16 @@ class ReleaseLayout:
 
     def previous_release(self) -> Path:
         if not self.previous.is_symlink():
-            raise DeployError(f"galadon: no previous release link at {self.previous}")
+            raise DeployError(f"no previous release link at {self.previous}")
         try:
             target = self.previous.resolve(strict=True)
         except OSError as exc:
-            raise DeployError(f"galadon: previous release is unreadable: {exc}") from exc
+            raise DeployError(f"previous release is unreadable: {exc}") from exc
         if not target.is_dir():
-            raise DeployError(f"galadon: previous release is missing: {target}")
+            raise DeployError(f"previous release is missing: {target}")
         if self.releases.resolve() not in target.parents:
             raise DeployError(
-                f"galadon: previous link does not point into {self.releases}: {target}"
+                f"previous link does not point into {self.releases}: {target}"
             )
         return target
 
@@ -80,7 +80,7 @@ class ReleaseLayout:
 def release_name(at: datetime, version: str) -> str:
     version = str(version).strip()
     if not version or "/" in version or version in {".", ".."}:
-        raise DeployError(f"galadon: invalid release version: {version!r}")
+        raise DeployError(f"invalid release version: {version!r}")
     stamp = at.astimezone(timezone.utc).strftime("%Y%m%d-%H%M%S")
     return f"{stamp}-{version}"
 
@@ -88,7 +88,7 @@ def release_name(at: datetime, version: str) -> str:
 def release_version(target: Path | str) -> str:
     name = str(target).rstrip("/").rsplit("/", 1)[-1]
     if "-" not in name:
-        raise DeployError(f"galadon: cannot determine the release version from {str(target)!r}")
+        raise DeployError(f"cannot determine the release version from {str(target)!r}")
     return name.rsplit("-", 1)[-1]
 
 
@@ -109,9 +109,9 @@ def retain_previous(layout: ReleaseLayout) -> Path | None:
         return None
     old = layout.current.resolve()
     if not old.is_dir():
-        raise DeployError(f"galadon: current release is missing: {old}")
+        raise DeployError(f"current release is missing: {old}")
     if layout.releases.resolve() not in old.parents:
-        raise DeployError(f"galadon: current link does not point into {layout.releases}: {old}")
+        raise DeployError(f"current link does not point into {layout.releases}: {old}")
     _atomic_symlink(layout.previous, old, "new")
     return old
 
@@ -158,18 +158,18 @@ def deploy_lock(layout: ReleaseLayout) -> Iterator[None]:
         layout.shared.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise DeployError(
-            f"galadon: cannot create deploy lock directory {layout.shared}: {exc}"
+            f"cannot create deploy lock directory {layout.shared}: {exc}"
         ) from exc
     try:
         handle = layout.lock.open("a+", encoding="utf-8")
     except OSError as exc:
-        raise DeployError(f"galadon: cannot open deploy lock {layout.lock}: {exc}") from exc
+        raise DeployError(f"cannot open deploy lock {layout.lock}: {exc}") from exc
     with handle:
         try:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise DeployError(
-                f"galadon: another deployment holds {layout.lock}"
+                f"another deployment holds {layout.lock}"
             ) from exc
         try:
             yield

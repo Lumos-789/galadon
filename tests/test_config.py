@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import re
+import shutil
 import sys
 import tempfile
 import unittest
@@ -10,6 +12,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from galadon.config import (  # noqa: E402
     DEFAULT_PATHS,
@@ -17,6 +20,7 @@ from galadon.config import (  # noqa: E402
     load_config,
     render_probe_expect,
 )
+from helpers import commit_all, git, run  # noqa: E402
 
 
 BASE = {
@@ -439,6 +443,64 @@ class ConfigTests(unittest.TestCase):
             with self.subTest(paths=paths):
                 with self.assertRaises(ConfigError):
                     load_config(self.write(data))
+
+
+class ReadmeExamplesTests(unittest.TestCase):
+    """Every yaml block the READMEs show that sets a top-level `deploy:` has to
+    be a config the loader accepts. The multi-environment example was shown
+    without `user`, so a reader who copied it was refused with "missing: user"."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="galadon-readme-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.examples = 0
+
+    def deploy_blocks(self, readme: str) -> list[tuple[str, str]]:
+        text = (ROOT / readme).read_text(encoding="utf-8")
+        found = []
+        for match in re.finditer(r"^```yaml\n(.*?)^```", text, flags=re.MULTILINE | re.DOTALL):
+            block = match.group(1)
+            if re.search(r"^deploy:", block, flags=re.MULTILINE):
+                line = text.count("\n", 0, match.start(1)) + 1
+                found.append((f"{readme}:{line}", block))
+        return found
+
+    def example(self, block: str) -> Path:
+        self.examples += 1
+        root = self.tmp / f"example-{self.examples}"
+        root.mkdir()
+        (root / "galadon.yaml").write_text(
+            "project: demo\ntemplate: web\n" + block, encoding="utf-8"
+        )
+        return root
+
+    def test_every_deploy_example_loads(self) -> None:
+        for readme in ("README.md", "README_CN.md"):
+            blocks = self.deploy_blocks(readme)
+            self.assertTrue(blocks, f"{readme} shows no config with a deploy: block")
+            for where, block in blocks:
+                with self.subTest(example=where):
+                    root = self.example(block)
+                    config = load_config(root)
+                    for env in config.deploy.envs:
+                        self.assertEqual(load_config(root, env=env).deploy.env, env)
+
+    def test_the_multi_environment_example_targets_both_of_its_environments(self) -> None:
+        for readme in ("README.md", "README_CN.md"):
+            block = next(block for _, block in self.deploy_blocks(readme) if "envs:" in block)
+            root = self.example(block)
+            git(root, "init", "-q")
+            commit_all(root, "example")
+            for env, host in (("test", "test.example.com"), ("prod", "demo.example.com")):
+                with self.subTest(readme=readme, env=env):
+                    code, out, err = run(
+                        "ship", "--path", str(root), "--env", env, "--dry-run", "--json"
+                    )
+                    self.assertEqual(code, 0, out + err)
+                    plan = json.loads(out)
+                    self.assertEqual(plan["target"], f"root@{host}:/srv/demo")
+                    self.assertNotIn("would_refuse", plan)
+                    self.assertEqual(plan.get("requires"), "--yes-prod" if env == "prod" else None)
 
 
 if __name__ == "__main__":

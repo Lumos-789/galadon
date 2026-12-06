@@ -500,7 +500,8 @@ def build_parser() -> argparse.ArgumentParser:
     check.set_defaults(func=cmd_check)
 
     new_cmd = sub.add_parser(
-        "new", help="Start a new iteration by archiving the previous release and check records."
+        "new",
+        help="Start a new iteration by archiving the check record, the release record and the retro.",
     )
     new_cmd.add_argument("--path", default=".")
     new_cmd.add_argument("--json", action="store_true")
@@ -511,7 +512,11 @@ def build_parser() -> argparse.ArgumentParser:
     ship.add_argument(
         "--env", default="", help="Target environment; defaults to deploy.env in galadon.yaml."
     )
-    ship.add_argument("--dry-run", action="store_true", help="Print the plan; run and change nothing.")
+    ship.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print the plan and the refusals the loop can see; run no check and change nothing.",
+    )
     ship.add_argument(
         "--yes-prod",
         action="store_true",

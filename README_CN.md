@@ -40,7 +40,15 @@ codex plugin add galadon@<marketplace>
 pip install <插件目录>   # 或 pipx install <插件目录>
 ```
 
-依赖 Python 3.10+ 与 `PyYAML`。
+依赖 Python 3.10+ 与 `PyYAML`。`bin/galadon` 用 `PATH` 上排在前面的那个 `python3` 执行
+`python3 -m galadon`；它低于 3.10 时，CLI 会报出实际使用的解释器并以 69 退出，而不是抛
+一串回溯。
+
+## 升级
+
+0.2.0 到 0.3.0 的脚手架会在 `galadon.yaml` 里写一个 `tools:` 块。自 0.3.1 起，加载器把它
+当作未知顶层键拒绝，所以这类项目升级后每条命令都报 "unknown top-level keys: tools"。
+删掉这个块即可：没有任何代码读它。
 
 ## 快速开始
 
@@ -80,11 +88,13 @@ spec 这道门按字面判：`## Problem`、`## Acceptance`、`## Non-goals` 必
 `next` 会把你退回 `verify`；把 check 过的内容原样提交不算改动。没有 git 管理
 的项目不做绑定。
 
-`ship --dry-run` 打印计划，以及真发布会被拒绝的全部原因；它不跑检查、不写任何
-东西——包括其他命令在新克隆上会补建的 `.agents/` 槽位。`check` 失败时会打印
-失败命令的 stderr，而不只是退出码。检查命令受 `checks.timeout`（默认 300 秒）
-约束：超时杀掉整条命令而不只是启动它的 shell，并算作失败（退出码 124）。不是
-UTF-8 的输出会被替换，不会崩溃。
+`ship --dry-run` 打印计划，以及循环层自己能提前看到的全部拒绝原因：未提交的改动、没勾的
+验收项、需要 commit 的适配器却没有 commit。它不跑检查、不调用适配器的 `preflight`、不写
+任何东西——包括其他命令在新克隆上会补建的 `.agents/` 槽位。检查失败，以及只有适配器
+`preflight` 才能发现的问题（探针 URL 不可用、unit 漂移等），只在真实发布时出现，所以
+干净的预览不等于承诺。`check` 失败时会打印失败命令的 stderr，而不只是退出码。检查命令受
+`checks.timeout`（默认 300 秒）约束：超时杀掉整条命令而不只是启动它的 shell，并算作失败
+（退出码 124）。不是 UTF-8 的输出会被替换，不会崩溃。
 
 `galadon new` 把检查记录、发布记录和 retro 一起归档，所以下一轮有自己的
 `learn` 阶段。
@@ -170,6 +180,7 @@ deploy:
   artifact: dist
   probe_expect: "{{COMMIT}}"
   options:
+    user: root
     service: demo
     run_user: demo
     exec_start: "/usr/bin/python3 /srv/demo/current/server.py"
@@ -231,6 +242,9 @@ bootstrap marker 的远端目录。
 在发版的这台机器上执行；`options.remote_migrate` 在目标机上执行——数据库迁移
 属于后者。
 
+回滚只把上一版的代码切回去（`ssh` 还会重启服务），从不撤销迁移：此时 `deploy.migrate`
+与 `options.remote_migrate` 都已经执行过了。每次迁移都必须与它之前在线的那一版兼容。
+
 探针会等服务起来：连接被拒，以及反代在上游重启期间回的 502/503/504，都会在
 `probe_ready_seconds` 内重试。其他任何 HTTP 状态都是终局，并且仍必须带上本次
 构建的 commit。
@@ -240,10 +254,14 @@ bootstrap marker 的远端目录。
 
 `deploy.adapter: local` 使用同一套发布树，根目录为 `deploy.options.root`
 （默认 `.galadon/deploy`）：`releases/<时间戳>-<版本>`、原子切换 `current`、
-保留 `previous`、独占 `shared/deploy.lock`。锁被占用时拒绝发布；探针失败时
-把 `current` 恢复到 `previous` 并重新探针，然后以非零退出并指明当前在线的版本。
-两个适配器对「失败的正是首个版本」的处理一致：没有可恢复的上一版，所以摘掉
-`current`（`ssh` 还会停服务），并在发布记录里写明。
+保留 `previous`、独占 `shared/deploy.lock`。`ship` 只切 `current`：把产物拷进新的
+版本目录、把 `current` 指过去，不启动也不重启任何进程。探针在切换之后立刻发起，所以
+响应 `probe_url` 的一方必须从那一刻起报出新的 commit；启动时读一次版本的服务会一直
+报旧的 commit，探针失败，这次发布就被回滚。未配置 `deploy.artifact` 时，适配器发布的是
+一个占位文件：写出 `.galadon/artifact.json`（项目名与构建时间），再把它拷进版本目录。
+锁被占用时拒绝发布；探针失败时把 `current` 恢复到 `previous` 并重新探针，然后以非零
+退出并指明当前在线的版本。两个适配器对「失败的正是首个版本」的处理一致：没有可恢复的
+上一版，所以摘掉 `current`（`ssh` 还会停服务），并在发布记录里写明。
 
 ## 端口
 

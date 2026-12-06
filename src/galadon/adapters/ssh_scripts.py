@@ -85,7 +85,7 @@ def preflight_script(root: str, service: str, unit: str, unit_path: str) -> str:
             f'if ! cmp -s "$expected_unit" {quote(unit_path)}; then\n'
             '  rm -f "$expected_unit"\n'
             f'  echo "galadon: systemd unit drift detected: {unit_path}" >&2\n'
-            '  echo "galadon: run `galadon bootstrap --env <env>` to converge the unit" >&2\n'
+            "  echo 'galadon: run `galadon bootstrap --env <env>` to converge the unit' >&2\n"
             "  exit 78\n"
             "fi\n"
             'rm -f "$expected_unit"\n'

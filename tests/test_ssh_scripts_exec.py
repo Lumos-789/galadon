@@ -22,7 +22,9 @@ sys.path.insert(0, str(ROOT / "src"))
 from galadon.adapters.ssh_scripts import (  # noqa: E402
     REMOTE_PATH,
     finalize_script,
+    preflight_script,
     rollback_script,
+    unit_text,
 )
 
 SHIMS = {
@@ -227,6 +229,65 @@ class FinalizeTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(len(self.host.releases()), 5)
         self.assertNotIn("GALADON_PRUNED", proc.stdout)
+
+    def test_a_held_deploy_lock_stops_the_release_and_says_so_with_one_prefix(self) -> None:
+        # The host's bash never passes through the CLI, which prefixes every
+        # other error: this line has to carry its own `galadon: `, once.
+        (self.tmp / "shims" / "flock").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+
+        proc = self.finalize(self.first)
+
+        self.assertEqual(proc.returncode, 75)
+        self.assertEqual(
+            proc.stderr.splitlines(),
+            [f"galadon: another deployment holds {self.host.root.resolve()}/shared/deploy.lock"],
+        )
+        self.assertFalse(self.host.exists("current"))
+        self.assertEqual(self.host.systemctl_calls(), [])
+
+
+class PreflightTests(unittest.TestCase):
+    UNIT = unit_text(
+        "demo", "galadon", "/srv/demo", "/usr/bin/python3 /srv/demo/current/server.py"
+    )
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="galadon-exec-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.host = Host(self.tmp)
+        self.unit_path = self.tmp / "demo.service"
+
+    def preflight(self) -> subprocess.CompletedProcess:
+        script = preflight_script(
+            str(self.host.root.resolve()), "demo", self.UNIT, str(self.unit_path)
+        )
+        return self.host.run(script)
+
+    def test_a_bootstrapped_target_with_the_expected_unit_passes(self) -> None:
+        self.unit_path.write_text(self.UNIT, encoding="utf-8")
+
+        proc = self.preflight()
+
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("GALADON_OK=1", proc.stdout)
+        self.assertEqual(proc.stderr, "")
+
+    def test_a_drifted_unit_is_reported_with_the_command_that_converges_it(self) -> None:
+        # The hint sat in double quotes, so bash ran `galadon bootstrap --env
+        # <env>` as a command substitution: two syntax errors, and the command
+        # the operator needed was gone from the message.
+        self.unit_path.write_text(self.UNIT.replace("current/server.py", "current/old.py"), encoding="utf-8")
+
+        proc = self.preflight()
+
+        self.assertEqual(proc.returncode, 78)
+        self.assertEqual(
+            proc.stderr.splitlines(),
+            [
+                f"galadon: systemd unit drift detected: {self.unit_path}",
+                "galadon: run `galadon bootstrap --env <env>` to converge the unit",
+            ],
+        )
 
 
 class RollbackTests(unittest.TestCase):

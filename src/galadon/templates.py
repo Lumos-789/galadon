@@ -63,7 +63,14 @@ class FileTemplateProvider:
     def _files(self, directory: Path) -> list[Path]:
         if not directory.is_dir():
             return []
-        return sorted(path for path in directory.rglob("*") if path.is_file())
+        # pip compiles the .py templates when it installs the package.
+        return sorted(
+            path
+            for path in directory.rglob("*")
+            if path.is_file()
+            and "__pycache__" not in path.parts
+            and path.suffix != ".pyc"
+        )
 
     def _relative(self, source: Path, layer: Path, values: dict[str, str]) -> Path:
         parts: list[str] = []
