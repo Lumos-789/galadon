@@ -23,15 +23,23 @@ sys.path.insert(0, str(ROOT / "src"))
 from galadon.templates import BUNDLED_TEMPLATES, FileTemplateProvider  # noqa: E402
 
 
+def _is_bytecode(path: Path) -> bool:
+    return "__pycache__" in path.parts or path.suffix == ".pyc"
+
+
 def expanded(entry: str) -> list[Path]:
-    """The files one `files` entry ships, relative to the repository root."""
+    """The files one `files` entry ships, relative to the repository root.
+
+    Neither release channel carries Python bytecode — `npm pack` deletes it
+    in `prepack`, the ZCode payload tool skips it — so the model does not
+    count what a test run leaves under `src/`."""
     pattern = entry.rstrip("/")
     if any(char in pattern for char in "*?["):
-        return sorted(path for path in ROOT.glob(pattern) if path.is_file())
-    target = ROOT / pattern
-    if target.is_dir():
-        return sorted(path for path in target.rglob("*") if path.is_file())
-    return [target]
+        found = ROOT.glob(pattern)
+    else:
+        target = ROOT / pattern
+        found = target.rglob("*") if target.is_dir() else (target,)
+    return sorted(path for path in found if path.is_file() and not _is_bytecode(path))
 
 
 class PackagingTests(unittest.TestCase):
@@ -57,10 +65,9 @@ class PackagingTests(unittest.TestCase):
         shipped = [path for files in self.shipped.values() for path in files]
         for directory in (BUNDLED_TEMPLATES, ROOT / "src" / "galadon"):
             for path in directory.rglob("*"):
-                if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc":
+                if path.is_file() and not _is_bytecode(path):
                     relative = path.relative_to(ROOT).as_posix()
                     self.assertEqual(shipped.count(relative), 1, relative)
-        self.assertFalse([path for path in shipped if "__pycache__" in path or path.endswith(".pyc")])
 
     def test_the_skill_the_cli_and_the_manifests_are_in_the_set(self) -> None:
         shipped = {path for files in self.shipped.values() for path in files}

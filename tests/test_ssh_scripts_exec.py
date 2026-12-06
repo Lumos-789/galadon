@@ -237,14 +237,19 @@ class RollbackTests(unittest.TestCase):
         self.first = self.host.release("20261126-100000-aaa1111")
         self.second = self.host.release("20261126-100100-bbb2222")
 
-    def rollback(self) -> subprocess.CompletedProcess:
-        return self.host.run(rollback_script(str(self.host.root.resolve()), "demo"))
+    def rollback(self, release: Path) -> subprocess.CompletedProcess:
+        return self.host.run(rollback_script(str(self.host.root.resolve()), "demo", str(release)))
+
+    def finalize(self, release: Path) -> subprocess.CompletedProcess:
+        return self.host.run(
+            finalize_script(str(self.host.root.resolve()), "demo", "galadon", str(release), "", 5)
+        )
 
     def test_rollback_switches_back_to_the_previous_release_and_restarts(self) -> None:
         self.host.link("current", self.second)
         self.host.link("previous", self.first)
 
-        proc = self.rollback()
+        proc = self.rollback(self.second)
 
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(self.host.target("current"), self.first)
@@ -254,7 +259,7 @@ class RollbackTests(unittest.TestCase):
     def test_a_first_release_rollback_leaves_nothing_live(self) -> None:
         self.host.link("current", self.first)
 
-        proc = self.rollback()
+        proc = self.rollback(self.first)
 
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertFalse(self.host.exists("current"))
@@ -263,7 +268,7 @@ class RollbackTests(unittest.TestCase):
         self.assertTrue(self.first.is_dir(), "the release stays as the record")
 
     def test_with_nothing_deployed_it_reports_a_first_release_and_changes_nothing(self) -> None:
-        proc = self.rollback()
+        proc = self.rollback(self.first)
 
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertFalse(self.host.exists("current"))
@@ -274,7 +279,7 @@ class RollbackTests(unittest.TestCase):
         (self.host.root / "previous").symlink_to(self.host.root / "releases" / "gone")
         self.host.link("current", self.second)
 
-        proc = self.rollback()
+        proc = self.rollback(self.second)
 
         self.assertNotEqual(proc.returncode, 0)
         self.assertEqual(self.host.target("current"), self.second, "the live release is left alone")
@@ -286,11 +291,34 @@ class RollbackTests(unittest.TestCase):
         outside.mkdir()
         (self.host.root / "previous").symlink_to(outside)
 
-        proc = self.rollback()
+        proc = self.rollback(self.second)
 
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("does not point into", proc.stderr)
         self.assertEqual(self.host.systemctl_calls(), [])
+
+    def test_a_rollback_does_not_undo_the_release_that_superseded_it(self) -> None:
+        # Ship A releases, ship B finalizes after it, then A's probe fails:
+        # A's rollback used to switch `current` back to A, the release A had
+        # just judged bad, and B's good release went offline.
+        self.host.link("current", self.first)
+        self.finalize(self.second)
+        self.host.clear_log()
+
+        proc = self.rollback(self.first)
+
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("GALADON_SUPERSEDED=1", proc.stdout)
+        self.assertIn(f"GALADON_CURRENT={self.second.resolve()}", proc.stdout)
+        self.assertNotIn("GALADON_ROLLBACK_TO", proc.stdout)
+        self.assertEqual(self.host.target("current"), self.second, "the later release stays live")
+        self.assertEqual(self.host.systemctl_calls(), [], "nothing is restarted")
+
+        proc = self.rollback(self.second)
+
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.host.target("current"), self.first, "the latest release still rolls back")
+        self.assertEqual(self.host.systemctl_calls(), ["restart demo"])
 
 
 if __name__ == "__main__":

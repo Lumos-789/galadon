@@ -66,16 +66,25 @@ galadon next                              # 当前阶段 + 一个下一步
 主机**之前**，只要下面任一条成立就拒绝：
 
 - 这轮已经发布过：写 retro，或跑 `galadon new`；
-- 工作区有未提交或未跟踪的改动（git 答不上话算出错，不算干净）；
+- 工作区有未提交或未跟踪的改动（git 答不上话算出错，不算干净——仓库损坏算，
+  机器上跑不起 git 而上级又有 `.git` 也算）；
 - spec 里 `## Acceptance` 下还有没勾的验收项；
 - 目标是受保护环境，却没带 `--yes-prod`。
+
+spec 这道门按字面判：`## Problem`、`## Acceptance`、`## Non-goals` 必须是行首的
+`##` 标题，验收段里至少要有一个复选框。写成 `### Acceptance`，或验收段里一个
+复选框都没有，`check` 都会失败并点名——这两种写法以前都能让没勾完的 spec
+发布出去。
 
 一次绿色的 `check` 绑定在它当时验证的 commit 与未提交文件上。之后再改项目，
 `next` 会把你退回 `verify`；把 check 过的内容原样提交不算改动。没有 git 管理
 的项目不做绑定。
 
 `ship --dry-run` 打印计划，以及真发布会被拒绝的全部原因；它不跑检查、不写任何
-东西。`check` 失败时会打印失败命令的 stderr，而不只是退出码。
+东西——包括其他命令在新克隆上会补建的 `.agents/` 槽位。`check` 失败时会打印
+失败命令的 stderr，而不只是退出码。检查命令受 `checks.timeout`（默认 300 秒）
+约束：超时杀掉整条命令而不只是启动它的 shell，并算作失败（退出码 124）。不是
+UTF-8 的输出会被替换，不会崩溃。
 
 `galadon new` 把检查记录、发布记录和 retro 一起归档，所以下一轮有自己的
 `learn` 阶段。
@@ -226,6 +235,9 @@ bootstrap marker 的远端目录。
 `probe_ready_seconds` 内重试。其他任何 HTTP 状态都是终局，并且仍必须带上本次
 构建的 commit。
 
+每个版本都以本次构建的 commit 命名，所以项目没有 commit 时 `ship` 在构建之前
+就拒绝，`--dry-run` 会把它列进 `would_refuse`。
+
 `deploy.adapter: local` 使用同一套发布树，根目录为 `deploy.options.root`
 （默认 `.galadon/deploy`）：`releases/<时间戳>-<版本>`、原子切换 `current`、
 保留 `previous`、独占 `shared/deploy.lock`。锁被占用时拒绝发布；探针失败时
@@ -244,9 +256,10 @@ ports:
 
 每项都指向项目内的代码或模板。指向类时由 Galadon 实例化。`DeployPort` 需提供
 `describe`、`build`、`migrate`、`release`、`probe`、`rollback`、`bootstrap`、
-`teardown` 和 `name`；`preflight` 可选。`RolePort` 需提供 `assign(phase)`。模板根
-可以增加 profile，`--template` 随之接受。`k8s` 仍只是声明、没有实现：接一个就
-走这条路。
+`teardown` 和 `name`；`preflight` 可选，`requires_commit = True` 也可选——声明后
+项目没有 commit 时 `ship` 在构建之前就拒绝。`probe()` 必须返回 `ProbeResult`，
+返回别的都按探针失败处理。`RolePort` 需提供 `assign(phase)`。模板根可以增加
+profile，`--template` 随之接受。`k8s` 仍只是声明、没有实现：接一个就走这条路。
 
 ## 副作用
 
@@ -258,9 +271,11 @@ ports:
   `options.search_index: true`，否则每个受管站点都对搜索引擎隐藏（`noindex` 加
   全站 disallow 的 `robots.txt`）。
 - `ship` 写入不可变发布目录、原子切换 `current` 并保留 `previous`；`ssh`
-  适配器还会重启服务。随后探活；探活失败回滚到 `previous`、重新探针并以非零退出；
-  若是首个版本则改为摘掉 `current`。切换成功后，删除超出 `options.keep_releases`
-  的最旧版本，在线版与上一版永不删除，并在发布记录里列出。
+  适配器还会重启服务。随后探活；探活失败回滚到 `previous`、重新探针并以非零退出
+  ——如果后来的发布已经切走了 `current`，则不回滚，并在发布记录里写明
+  `superseded`；若是首个版本则改为摘掉 `current`。切换成功后，删除超出
+  `options.keep_releases` 的最旧版本，在线版与上一版永不删除，并在发布记录里
+  列出。
 - `teardown --yes` 删除 unit、marker block、发布目录和系统用户；远端目录必须
   仍带 bootstrap 写的 marker 才会执行。
 - 所有远端写操作先打印目标；受保护环境还必须在同一次调用里带 `--yes-prod`。

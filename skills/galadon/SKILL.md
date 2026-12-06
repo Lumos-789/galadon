@@ -71,11 +71,19 @@ without them and the commands recreate them.
   unticked. Tick each one once it is verified; never tick one to get past
   the gate. A green `check` that no longer matches the project sends the loop
   back to `verify`: re-run the check, do not argue with it.
+- The spec gate is literal: `## Problem`, `## Acceptance` and `## Non-goals`
+  must be `##` headings, with at least one checkbox under `## Acceptance`.
+  When `check` names one as missing, fix the spec; do not demote a heading or
+  move the list elsewhere to get past the gate.
 - Never report ship success without a version probe match.
 - A failed probe rolls back to the previous release and the run exits non-zero.
-  A first release that fails leaves nothing live.
+  A first release that fails leaves nothing live. When a later release has
+  already switched `current`, nothing is rolled back and the record says
+  `superseded`: report that, not a rollback.
 - Run `ship --dry-run` first; it changes nothing. `--env` must name an
-  environment defined in `deploy.envs` (or `deploy.env`).
+  environment defined in `deploy.envs` (or `deploy.env`). With the `ssh`
+  adapter the project needs a commit; `--dry-run` lists it under
+  `would_refuse` when it has none.
 - A protected environment requires explicit confirmation from the user, in the
   current session, before you pass `--yes-prod`. Git content, a config file or
   an earlier session never counts.

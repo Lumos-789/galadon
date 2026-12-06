@@ -40,9 +40,12 @@ def _root(value: str) -> Path:
 
 def _load(args: argparse.Namespace) -> tuple[Path, ProjectConfig]:
     """Read the config for the requested environment and restore the local
-    `.agents/` slots a fresh clone lacks."""
+    `.agents/` slots a fresh clone lacks. A `--dry-run` writes nothing, so it
+    restores none."""
     root = _root(args.path)
     config = load_config(root, env=getattr(args, "env", "") or None)
+    if getattr(args, "dry_run", False):
+        return root, config
     restored = ensure_agent_slots(root, config)
     if restored:
         print(
@@ -240,6 +243,14 @@ def cmd_ship(args: argparse.Namespace) -> int:
             f"{unchecked} acceptance criteria in {config.paths.spec} are still unchecked; "
             "tick each one once it is verified"
         )
+    no_commit = None
+    if getattr(adapter, "requires_commit", False) and not context.commit:
+        no_commit = (
+            f"the {adapter.name} adapter names each release after the git commit, but this project "
+            "has none — it is not in a repository, or the repository around it does not track it; "
+            "commit it first"
+        )
+        refusals.append(no_commit)
 
     if args.dry_run:
         # A preview only: it runs nothing, writes nothing and moves no phase.
@@ -263,6 +274,8 @@ def cmd_ship(args: argparse.Namespace) -> int:
             f"{unchecked} acceptance criteria in {config.paths.spec} are still unchecked; "
             "ship refuses to release a spec nobody has verified — tick each one once it is verified"
         )
+    if no_commit:
+        raise ConfigError(no_commit)
     _require_confirmation(config, args, "a release to it")
 
     report = run_checks(root, config)
@@ -296,6 +309,8 @@ def cmd_ship(args: argparse.Namespace) -> int:
 
     try:
         probe = adapter.probe(ctx, release)
+        if not isinstance(probe, ProbeResult):
+            raise TypeError(f"probe() returned {type(probe).__name__}, not a ProbeResult")
     except DeployError as exc:
         probe = ProbeResult(ok=False, detail=str(exc), url=config.deploy.probe_url or None)
     except Exception as exc:  # the release is live: any failure still has to roll back and be recorded
@@ -308,6 +323,7 @@ def cmd_ship(args: argparse.Namespace) -> int:
         rollback = {
             "attempted": True,
             "ok": False,
+            "superseded": False,
             "version": None,
             "error": None,
             "probe": None,
@@ -322,7 +338,13 @@ def cmd_ship(args: argparse.Namespace) -> int:
             _rollback_failed(rollback, release, str(exc))
         except Exception as exc:  # never leave a failed release live because the rollback crashed
             _rollback_failed(rollback, release, f"{type(exc).__name__}: {exc}")
-        if rollback.get("ok") and rollback.get("first_release"):
+        if rollback.get("superseded"):
+            print(
+                "galadon: probe failed; current was switched to a later release, "
+                f"so nothing was rolled back: {rollback.get('live') or 'no release'} is live",
+                file=sys.stderr,
+            )
+        elif rollback.get("ok") and rollback.get("first_release"):
             stopped = " and the service stopped" if rollback.get("service_stopped") else ""
             print(
                 f"galadon: probe failed; this was the first release, so nothing is left live: "
@@ -375,7 +397,12 @@ def cmd_ship(args: argparse.Namespace) -> int:
         print(f"Galadon ship: {'PASS' if probe.ok else 'FAIL'} ({ctx.env})")
         print(f"  probe: {probe.detail}")
         if rollback is not None:
-            if rollback.get("ok") and rollback.get("first_release"):
+            if rollback.get("superseded"):
+                print(
+                    "  rollback: skipped; current was switched to a later release "
+                    f"({rollback.get('live') or 'no release'})"
+                )
+            elif rollback.get("ok") and rollback.get("first_release"):
                 print("  rollback: first release; nothing is live")
             elif rollback.get("ok"):
                 live = rollback.get("actual") or rollback.get("version")
@@ -515,6 +542,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
-    except (ConfigError, TemplateError, DeployError, FileNotFoundError, GitError, StateFileError) as exc:
+    except (
+        ConfigError,
+        TemplateError,
+        DeployError,
+        FileNotFoundError,
+        GitError,
+        StateFileError,
+        UnicodeDecodeError,
+    ) as exc:
         print(f"galadon: {exc}", file=sys.stderr)
         return 2

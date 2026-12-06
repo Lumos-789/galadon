@@ -47,6 +47,17 @@ def actions_for(config: ProjectConfig) -> dict[str, str]:
     }
 
 
+_CHECKBOX = re.compile(r"^\s*- \[[ xX]\] ", flags=re.MULTILINE)
+
+
+def _section(text: str, heading: str) -> str | None:
+    """What follows the `## <heading>` line, up to the next `## ` heading."""
+    match = re.search(
+        rf"^## {heading}\b[^\n]*(?P<body>.*?)(?=^## |\Z)", text, flags=re.MULTILINE | re.DOTALL
+    )
+    return None if match is None else match.group("body")
+
+
 def spec_ok(root: Path, config: ProjectConfig) -> tuple[bool, str]:
     relative = config.paths.spec
     text = _text(root / relative)
@@ -54,11 +65,11 @@ def spec_ok(root: Path, config: ProjectConfig) -> tuple[bool, str]:
         return False, f"{relative} is missing"
     if "TODO" in text:
         return False, f"{relative} still contains TODO"
-    for heading in ("## Problem", "## Acceptance", "## Non-goals"):
-        if heading not in text:
-            return False, f"{relative} is missing {heading}"
-    if not re.search(r"^- \[[ xX]\] ", text, flags=re.MULTILINE):
-        return False, f"{relative} needs at least one acceptance checkbox"
+    for heading in ("Problem", "Acceptance", "Non-goals"):
+        if not re.search(rf"^## {heading}\b", text, flags=re.MULTILINE):
+            return False, f"{relative} is missing ## {heading}"
+    if not _CHECKBOX.search(_section(text, "Acceptance") or ""):
+        return False, f"{relative} has no checkbox under ## Acceptance"
     return True, "spec is complete"
 
 
@@ -69,13 +80,10 @@ def unchecked_acceptance(root: Path, config: ProjectConfig) -> int:
     is not a claim about this release. Shipping requires every criterion to be
     ticked, so an untouched scaffold cannot ride its placeholder spec to prod.
     """
-    text = _text(root / config.paths.spec)
-    match = re.search(
-        r"^## Acceptance\b[^\n]*(?P<body>.*?)(?=^## |\Z)", text, flags=re.MULTILINE | re.DOTALL
-    )
-    if match is None:
+    body = _section(_text(root / config.paths.spec), "Acceptance")
+    if body is None:
         return 0
-    return len(re.findall(r"^\s*- \[ \] ", match.group("body"), flags=re.MULTILINE))
+    return len(re.findall(r"^\s*- \[ \] ", body, flags=re.MULTILINE))
 
 
 def retro_ok(root: Path, config: ProjectConfig) -> tuple[bool, str]:

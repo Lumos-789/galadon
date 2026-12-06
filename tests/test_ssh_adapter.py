@@ -4,6 +4,7 @@ import io
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,11 +20,19 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from galadon.adapters.local import DeployContext, DeployError  # noqa: E402
-from galadon.adapters.ssh import SshSystemdAdapter  # noqa: E402
+from galadon.adapters.ssh import SshSystemdAdapter, subprocess_runner  # noqa: E402
 from galadon.config import load_config  # noqa: E402
 from galadon.ports import Artifact, ProbeResult, Release  # noqa: E402
+from helpers import run  # noqa: E402
+
+SPEC = (
+    "# demo spec\n\n## Problem\n\nUsers need a reliable demo service.\n\n"
+    "## Acceptance\n\n- [x] GET /health returns 200\n\n"
+    "## Non-goals\n\nNo authentication in this iteration.\n"
+)
 
 
 class FakeRunner:
@@ -40,6 +49,17 @@ class FakeRunner:
         if argv[0] == "ssh":
             return 0, self.ssh_output, ""
         return 0, "", ""
+
+
+class SubprocessRunnerTests(unittest.TestCase):
+    def test_output_that_is_not_utf8_is_replaced_not_raised(self) -> None:
+        code, stdout, stderr = subprocess_runner(
+            ["/bin/sh", "-c", "printf 'ok\\377\\377\\n'; printf 'bad\\377\\n' >&2"]
+        )
+
+        self.assertEqual(code, 0)
+        self.assertEqual(stdout, "ok\ufffd\ufffd\n")
+        self.assertEqual(stderr, "bad\ufffd\n")
 
 
 class ProbeHandler(BaseHTTPRequestHandler):
@@ -159,6 +179,28 @@ class SshAdapterTests(unittest.TestCase):
         self.assertEqual(release.metadata["commit"], "ctx5678")
         self.assertIn("ctx5678", release.metadata["release_dir"])
 
+    def test_adapter_for_builds_an_adapter_that_can_release(self) -> None:
+        # `adapter_for` passes no clock. The default clock alone raised
+        # NameError, so every real ssh ship crashed in `release`; the other
+        # tests never saw it because each injects one.
+        from galadon.adapters import adapter_for
+
+        self.ctx.commit = "abc1234"
+        self.runner.ssh_output = "GALADON_OK=1\n"
+        with mock.patch("galadon.adapters.ssh.subprocess_runner", self.runner):
+            adapter = adapter_for(self.config, self.project)
+            before = datetime.now(timezone.utc)
+            release = adapter.release(self.ctx, adapter.build(self.ctx))
+        after = datetime.now(timezone.utc)
+
+        stamp, version = release.metadata["release_dir"].rsplit("/", 1)[-1].rsplit("-", 1)
+        self.assertEqual(version, "abc1234")
+        released_at = datetime.strptime(stamp, "%Y%m%d-%H%M%S").replace(tzinfo=timezone.utc)
+        self.assertTrue(before.replace(microsecond=0) <= released_at <= after, release.metadata["release_dir"])
+        self.assertEqual(
+            [call["argv"][0] for call in self.runner.calls], ["ssh", "rsync", "ssh"]
+        )
+
     def test_probe_requires_matching_json_commit(self) -> None:
         server = ThreadingHTTPServer(("127.0.0.1", 0), ProbeHandler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -277,7 +319,12 @@ class SshAdapterTests(unittest.TestCase):
             config = load_config(self.project)
             ctx = DeployContext(root=self.project, config=config, env="test")
             artifact = Artifact(path=self.project / "dist", digest="digest")
-            release = Release(env="test", artifact=artifact, adapter="ssh", metadata={"commit": "abc1234"})
+            release = Release(
+                env="test",
+                artifact=artifact,
+                adapter="ssh",
+                metadata={"commit": "abc1234", "release_dir": "/srv/demo/releases/20261104-173000-abc1234"},
+            )
             ProbeHandler.commit = "prev123"
             self.adapter.rollback(ctx, release)
             self.assertTrue(release.metadata["rollback"]["ok"])
@@ -291,6 +338,44 @@ class SshAdapterTests(unittest.TestCase):
             ProbeHandler.commit = "abc1234"
             server.shutdown()
             server.server_close()
+
+    def test_rollback_of_a_superseded_release_records_it_and_reprobes_nothing(self) -> None:
+        self.runner.ssh_output = (
+            "GALADON_SUPERSEDED=1\n"
+            "GALADON_CURRENT=/srv/demo/releases/20261104-173000-def5678\n"
+            "GALADON_OK=1\n"
+        )
+        artifact = Artifact(path=self.project / "dist", digest="digest")
+        release = Release(
+            env="test",
+            artifact=artifact,
+            adapter="ssh",
+            metadata={
+                "commit": "abc1234",
+                "release_dir": "/srv/demo/releases/20261104-160000-abc1234",
+            },
+        )
+
+        self.adapter.rollback(self.ctx, release)
+
+        self.assertEqual(
+            release.metadata["rollback"],
+            {"superseded": True, "ok": False, "live": "/srv/demo/releases/20261104-173000-def5678"},
+        )
+        script = self.runner.calls[0]["input"]
+        self.assertIn("\nrelease=/srv/demo/releases/20261104-160000-abc1234\n", script)
+        self.assertLess(script.index("flock -n 9"), script.index("GALADON_SUPERSEDED"))
+        self.assertEqual(len(self.runner.calls), 1, "a superseded rollback is one ssh call and no probe")
+
+    def test_rollback_refuses_a_release_that_names_no_directory(self) -> None:
+        artifact = Artifact(path=self.project / "dist", digest="digest")
+        release = Release(env="test", artifact=artifact, adapter="ssh", metadata={"commit": "abc1234"})
+
+        with self.assertRaises(DeployError) as caught:
+            self.adapter.rollback(self.ctx, release)
+
+        self.assertIn("release directory", str(caught.exception))
+        self.assertEqual(self.runner.calls, [], "nothing reaches the host")
 
     def test_rollback_recheck_ignores_probe_expect(self) -> None:
         self.runner.ssh_output = (
@@ -310,7 +395,12 @@ class SshAdapterTests(unittest.TestCase):
             config = load_config(self.project)
             ctx = DeployContext(root=self.project, config=config, env="test")
             artifact = Artifact(path=self.project / "dist", digest="digest")
-            release = Release(env="test", artifact=artifact, adapter="ssh", metadata={"commit": "abc1234"})
+            release = Release(
+                env="test",
+                artifact=artifact,
+                adapter="ssh",
+                metadata={"commit": "abc1234", "release_dir": "/srv/demo/releases/20261104-173000-abc1234"},
+            )
             ProbeHandler.commit = "prev123"
             self.adapter.rollback(ctx, release)
             self.assertTrue(release.metadata["rollback"]["ok"])
@@ -514,7 +604,12 @@ class SshAdapterTests(unittest.TestCase):
     def test_a_first_release_rollback_stops_the_service_and_reprobes_nothing(self) -> None:
         self.runner.ssh_output = "GALADON_FIRST_RELEASE=1\nGALADON_OK=1\n"
         artifact = Artifact(path=self.project / "dist", digest="digest")
-        release = Release(env="test", artifact=artifact, adapter="ssh", metadata={"commit": "abc1234"})
+        release = Release(
+            env="test",
+            artifact=artifact,
+            adapter="ssh",
+            metadata={"commit": "abc1234", "release_dir": "/srv/demo/releases/20261104-173000-abc1234"},
+        )
 
         self.adapter.rollback(self.ctx, release)
 
@@ -581,6 +676,68 @@ class SshAdapterTests(unittest.TestCase):
         self.assertNotIn("Disallow", script)
         self.assertIn("reverse_proxy 127.0.0.1:18790", script)
         self.assertIn("EnvironmentFile=/srv/demo/shared/env", script)
+
+
+class ShipWithoutACommitTests(unittest.TestCase):
+    """The CLI with the real ssh adapter. Only the process runner is a
+    stand-in; `/bin/sh` really runs the build and migrate commands."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="galadon-ssh-commit-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.project = self.tmp / "demo"
+        code, out, err = run("init", "--path", str(self.project))
+        self.assertEqual(code, 0, out + err)
+        (self.project / "dist").mkdir()
+        (self.project / "dist" / "server.py").write_text("print('ok')\n", encoding="utf-8")
+        (self.project / "spec" / "spec.md").write_text(SPEC, encoding="utf-8")
+        path = self.project / "galadon.yaml"
+        config = yaml.safe_load(path.read_text(encoding="utf-8"))
+        config["deploy"].update(
+            {
+                "adapter": "ssh",
+                "build": "touch build-ran.txt",
+                "migrate": "touch migrate-ran.txt",
+                "artifact": "dist",
+                "probe_url": "http://127.0.0.1:1/health.json",
+                "options": {
+                    "host": "203.0.113.10",
+                    "user": "root",
+                    "remote_root": "/srv/demo",
+                    "service": "demo",
+                },
+            }
+        )
+        config["checks"] = {"build": "true", "test": "true", "timeout": 30}
+        path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+        self.runner = FakeRunner()
+
+    def ship(self, *extra: str) -> tuple[int, str, str]:
+        with mock.patch("galadon.adapters.ssh.subprocess_runner", self.runner):
+            return run("ship", "--path", str(self.project), *extra)
+
+    def test_dry_run_names_the_missing_commit(self) -> None:
+        code, out, _err = self.ship("--dry-run", "--json")
+
+        self.assertEqual(code, 0, out)
+        plan = json.loads(out)
+        self.assertEqual(len(plan["would_refuse"]), 1, plan)
+        self.assertIn("git commit", plan["would_refuse"][0])
+        self.assertEqual(self.runner.calls, [], "a preview reaches no host")
+        self.assertFalse((self.project / "build-ran.txt").exists())
+
+    def test_a_real_ship_refuses_before_it_builds(self) -> None:
+        # The check sat inside `release`, so the build and the migrate both
+        # ran before the ship gave up.
+        code, _out, err = self.ship()
+
+        self.assertEqual(code, 2)
+        self.assertIn("git commit", err)
+        self.assertNotIn("Traceback", err)
+        self.assertEqual(self.runner.calls, [], "nothing reaches the host")
+        self.assertFalse((self.project / "build-ran.txt").exists(), "the build never ran")
+        self.assertFalse((self.project / "migrate-ran.txt").exists(), "the migrate never ran")
+        self.assertFalse((self.project / "release" / "release.json").exists())
 
 
 if __name__ == "__main__":

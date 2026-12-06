@@ -4,6 +4,7 @@ and what it leaves behind."""
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -239,6 +240,62 @@ class ShipWithAFakeAdapterTests(unittest.TestCase):
         self.assertTrue(released["rollback"]["first_release"])
         self.assertIsNone(released["actual_commit"])
 
+    def test_ship_says_when_a_later_release_superseded_the_rollback(self) -> None:
+        # It used to report "rolled back automatically: <A> is live again"
+        # after switching `current` back to the failed release.
+        class SupersededAdapter(FakeShipAdapter):
+            def rollback(self, ctx, release: Release) -> None:
+                self.rollback_calls += 1
+                release.metadata["rollback"] = {
+                    "superseded": True,
+                    "ok": False,
+                    "live": "/srv/demo/releases/20261104-173000-def5678",
+                }
+
+        from unittest import mock
+
+        with mock.patch("galadon.cli.adapter_for", return_value=SupersededAdapter()):
+            code, out, err = run("ship", "--path", str(self.project), "--env", "test")
+
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "probe failed; current was switched to a later release, so nothing was rolled back: "
+            "/srv/demo/releases/20261104-173000-def5678 is live",
+            err,
+        )
+        self.assertNotIn("rolled back automatically", err)
+        self.assertIn(
+            "rollback: skipped; current was switched to a later release "
+            "(/srv/demo/releases/20261104-173000-def5678)",
+            out,
+        )
+        released = record(self.project)
+        self.assertTrue(released["rollback"]["superseded"])
+        self.assertFalse(released["rollback"]["ok"])
+        self.assertEqual(released["rollback"]["live"], "/srv/demo/releases/20261104-173000-def5678")
+
+    def test_ship_treats_a_probe_that_returns_something_else_as_a_failure(self) -> None:
+        # A DeployPort whose probe() returns None crashed ship with the new
+        # release live: no rollback, no record, a traceback.
+        class SilentProbeAdapter(FakeShipAdapter):
+            def probe(self, ctx, release: Release) -> None:
+                self.probe_calls += 1
+                return None
+
+        from unittest import mock
+
+        adapter = SilentProbeAdapter()
+        with mock.patch("galadon.cli.adapter_for", return_value=adapter):
+            code, _out, err = run("ship", "--path", str(self.project), "--env", "test")
+
+        self.assertEqual(code, 1)
+        self.assertNotIn("Traceback", err)
+        self.assertEqual(adapter.rollback_calls, 1)
+        released = record(self.project)
+        self.assertFalse(released["ok"])
+        self.assertEqual(released["probe"]["detail"], "TypeError: probe() returned NoneType, not a ProbeResult")
+        self.assertTrue(released["rollback"]["ok"])
+
 
 class LocalShipSafetyTests(unittest.TestCase):
     """The real local adapter, no mocks: what `ship` does to a project."""
@@ -364,6 +421,31 @@ class LocalShipSafetyTests(unittest.TestCase):
         finally:
             server.stop()
 
+    def test_a_git_that_cannot_run_blocks_the_ship(self) -> None:
+        # git missing from PATH used to read as "no git here": a real, dirty
+        # repository shipped with its guard off and commit=null on the record.
+        server = ProbeServer()
+        try:
+            set_probe(self.project, server.url, "abc1234")
+            git(self.project, "init")
+            commit_all(self.project, "init")
+            (self.project / "stray.txt").write_text("uncommitted\n", encoding="utf-8")
+            empty = self.tmp / "empty-path"
+            empty.mkdir()
+
+            from unittest import mock
+
+            with mock.patch.dict(os.environ, {"PATH": str(empty)}):
+                code, _out, err = self.ship()
+
+            self.assertEqual(code, 2)
+            self.assertEqual(len(err.strip().splitlines()), 1, err)
+            self.assertIn("git cannot be run", err)
+            self.assertNotIn("Traceback", err)
+            self.assertFalse((self.project / "release" / "release.json").exists())
+        finally:
+            server.stop()
+
     def test_an_untracked_folder_inside_another_repo_ships_without_a_commit(self) -> None:
         git(self.tmp, "init")
         (self.tmp / ".gitignore").write_text("demo/\n", encoding="utf-8")
@@ -379,6 +461,52 @@ class LocalShipSafetyTests(unittest.TestCase):
             self.assertIsNone(record(self.project)["commit"])
         finally:
             server.stop()
+
+
+class DryRunOnAFreshCloneTests(unittest.TestCase):
+    """A layout project as a colleague gets it: cloned, so without the
+    `.agents/` slots the scaffold's own `.gitignore` keeps out of git."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="galadon-clone-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        source = self.tmp / "source"
+        code, out, err = run("init", "--path", str(source), "--layout", "webapp", "--stack", "python")
+        self.assertEqual(code, 0, out + err)
+        git(source, "init")
+        commit_all(source, "init")
+        self.clone = self.tmp / "clone"
+        git(self.tmp, "clone", "-q", str(source), str(self.clone))
+
+    def paths(self) -> list[str]:
+        return sorted(
+            f"{path.relative_to(self.clone).as_posix()}/" if path.is_dir() else path.relative_to(self.clone).as_posix()
+            for path in self.clone.rglob("*")
+            if ".git" != path.relative_to(self.clone).parts[0]
+        )
+
+    def test_the_first_command_being_a_dry_run_writes_nothing(self) -> None:
+        # `_load` recreated the six slots for every command, the preview
+        # included, although the preview promises to write nothing.
+        before = self.paths()
+        index = (self.clone / ".git" / "index").read_bytes()
+        self.assertFalse((self.clone / ".agents").exists(), "the slots never reach a clone")
+
+        code, out, err = run("ship", "--path", str(self.clone), "--dry-run")
+
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn("recreated", err)
+        self.assertEqual(self.paths(), before)
+        self.assertEqual((self.clone / ".git" / "index").read_bytes(), index, "git's index is not rewritten")
+        self.assertFalse((self.clone / ".agents").exists())
+
+    def test_a_real_ship_still_restores_the_slots_and_says_so(self) -> None:
+        code, _out, err = run("ship", "--path", str(self.clone))
+
+        self.assertEqual(code, 2, "the scaffold's unticked spec still refuses the release")
+        self.assertIn("recreated 6 missing local slot(s) under .agents/", err)
+        for slot in ("plans", "evidence", "archive", "skills", "tmp", "wiki"):
+            self.assertTrue((self.clone / ".agents" / slot).is_dir(), slot)
 
 
 class EnvironmentTests(unittest.TestCase):

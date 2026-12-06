@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import {
+  cpSync,
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { apply, inject, name } from "../index.js";
@@ -118,16 +129,43 @@ test("manifest versions stay in sync", () => {
 
 test("npm tarball excludes Python bytecode", () => {
   const repo = fileURLToPath(new URL("..", import.meta.url));
-  const stdout = execFileSync("npm", ["pack", "--dry-run", "--json"], {
-    cwd: repo,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  const [pack] = JSON.parse(stdout);
-  const bytecode = pack.files
-    .map((file) => file.path)
-    .filter((path) => path.endsWith(".pyc") || path.split("/").includes("__pycache__"));
-  assert.deepEqual(bytecode, []);
+  const { files } = JSON.parse(
+    readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+  );
+  const stage = mkdtempSync(join(tmpdir(), "galadon-pack-"));
+  try {
+    // Packed from a copy with bytecode planted: the live tree stays untouched, and prepack alone keeps the decoys out.
+    for (const entry of files) {
+      assert.doesNotMatch(entry, /[*?\[]/, `this staging does not model globs: ${entry}`);
+      const source = join(repo, entry);
+      const target = join(stage, entry);
+      if (statSync(source).isDirectory()) {
+        cpSync(source, target, { recursive: true });
+      } else {
+        mkdirSync(dirname(target), { recursive: true });
+        copyFileSync(source, target);
+      }
+    }
+    copyFileSync(join(repo, "package.json"), join(stage, "package.json"));
+    mkdirSync(join(stage, "src", "galadon", "__pycache__"), { recursive: true });
+    writeFileSync(join(stage, "src", "galadon", "__pycache__", "x.pyc"), "bytecode");
+    writeFileSync(join(stage, "src", "galadon", "y.pyc"), "bytecode");
+
+    const stdout = execFileSync("npm", ["pack", "--dry-run", "--json"], {
+      cwd: stage,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const [pack] = JSON.parse(stdout);
+    const paths = pack.files.map((file) => file.path);
+    const bytecode = paths.filter(
+      (path) => path.endsWith(".pyc") || path.split("/").includes("__pycache__"),
+    );
+    assert.deepEqual(bytecode, []);
+    assert.ok(paths.includes("src/galadon/__init__.py"), "the staged package was the one packed");
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
 });
 
 test("release version and changelog are bumped together", () => {

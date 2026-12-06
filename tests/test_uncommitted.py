@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
@@ -122,6 +124,25 @@ class UncommittedPathsTests(unittest.TestCase):
         with self.assertRaises(GitError) as caught:
             uncommitted_paths(self.project, self.config)
         self.assertIn("git cannot read", str(caught.exception))
+
+    def test_a_git_that_cannot_run_is_an_error_inside_a_repository(self) -> None:
+        # git missing from PATH used to read as "no git here": the guard went
+        # off for a real repository with uncommitted work in it.
+        (self.project / "src" / "app.py").write_text("VALUE = 2\n", encoding="utf-8")
+        empty = self.tmp / "empty-path"
+        empty.mkdir()
+        with mock.patch.dict(os.environ, {"PATH": str(empty)}):
+            with self.assertRaises(GitError) as caught:
+                git_context(self.project)
+
+            self.assertIn("git cannot be run", str(caught.exception))
+            self.assertIn(str(self.project / ".git"), str(caught.exception))
+
+            # With no repository marker anywhere above it, a directory is
+            # simply not versioned — with or without a runnable git.
+            plain = self.tmp / "plain"
+            plain.mkdir()
+            self.assertIsNone(git_context(plain).commit)
 
     def test_an_untracked_folder_inside_another_repo_is_not_versioned(self) -> None:
         # The outer repository's commit has nothing to do with this project;

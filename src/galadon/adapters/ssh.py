@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
@@ -60,6 +60,8 @@ def subprocess_runner(
             input=input,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             check=False,
         )
@@ -91,6 +93,9 @@ def remote_migrate(options: dict[str, Any]) -> str:
 
 class SshSystemdAdapter:
     name = "ssh"
+    # Every release is named after the build's commit, so `ship` refuses a
+    # project that has none before it builds anything.
+    requires_commit = True
 
     def __init__(
         self,
@@ -336,7 +341,17 @@ class SshSystemdAdapter:
     def rollback(self, ctx: DeployContext, release: Release) -> None:
         root = self._root(ctx)
         service = self._service(ctx)
-        fields = self._remote(ctx, rollback_script(root, service), "rollback")
+        release_dir = str(release.metadata.get("release_dir") or "")
+        if not release_dir:
+            raise DeployError("release metadata is missing the release directory")
+        fields = self._remote(ctx, rollback_script(root, service, release_dir), "rollback")
+        if fields.get("GALADON_SUPERSEDED") == "1":
+            release.metadata["rollback"] = {
+                "superseded": True,
+                "ok": False,
+                "live": fields.get("GALADON_CURRENT") or None,
+            }
+            return
         if fields.get("GALADON_FIRST_RELEASE") == "1":
             # Nothing was live before this release. The host is back to that
             # state: no `current`, service stopped. There is nothing to re-probe.

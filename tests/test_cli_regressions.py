@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
+import signal
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -14,7 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from helpers import commit_all, git, head, run  # noqa: E402
+from helpers import ProbeServer, commit_all, git, head, run  # noqa: E402
+from galadon.util import run_shell  # noqa: E402
 
 KEPT = {
     "README.md": "# MY README\n\nreal content\n",
@@ -167,6 +171,90 @@ class CheckOutputTests(unittest.TestCase):
         self.assertIn("this exact reason", out)
         self.assertIn("AssertionError", out)
 
+    def test_check_survives_a_command_that_prints_something_that_is_not_utf8(self) -> None:
+        # The strict decode raised UnicodeDecodeError: exit 1, a traceback, and
+        # neither the check record nor the evidence was written.
+        tmp = Path(tempfile.mkdtemp(prefix="galadon-check-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        project = tmp / "demo"
+        code, out, err = run("init", "--path", str(project))
+        self.assertEqual(code, 0, out + err)
+        (project / "spec" / "spec.md").write_text(
+            "# spec\n\n## Problem\n\np\n\n## Acceptance\n\n- [x] a\n\n## Non-goals\n\nn\n", encoding="utf-8"
+        )
+        (project / "galadon.yaml").write_text(
+            "project: demo\ntemplate: web\nchecks:\n"
+            "  build: \"printf 'ok\\\\377\\\\377\\\\n'\"\n"
+            "  test: 'true'\n",
+            encoding="utf-8",
+        )
+
+        code, out, err = run("check", "--path", str(project))
+
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("[0] build: ok\ufffd\ufffd", out)
+        self.assertNotIn("Traceback", err)
+        self.assertTrue((project / ".galadon" / "checks.json").is_file())
+        self.assertIn("ok\ufffd\ufffd", (project / "verify" / "evidence.md").read_text(encoding="utf-8"))
+
+
+class RunShellTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="galadon-shell-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def test_output_that_is_not_utf8_is_replaced_not_raised(self) -> None:
+        code, stdout, stderr = run_shell("printf 'ok\\377\\377\\n'; printf 'bad\\377\\n' >&2", self.tmp)
+
+        self.assertEqual(code, 0)
+        self.assertEqual(stdout, "ok\ufffd\ufffd\n")
+        self.assertEqual(stderr, "bad\ufffd\n")
+
+    def test_a_timed_out_command_takes_its_children_with_it(self) -> None:
+        # Only `/bin/sh` itself was killed, so what the command had started
+        # went on running and writing into the project after ship moved on.
+        marker = self.tmp / "marker"
+
+        code, _stdout, _stderr = run_shell(f"( sleep 1.5; touch {marker} ) & wait", self.tmp, timeout=1)
+
+        self.assertEqual(code, 124)
+        self.assertFalse(marker.exists())
+        time.sleep(1.5)
+        self.assertFalse(marker.exists(), "the command's children outlived the timeout")
+
+    def test_a_timed_out_command_returns_124_with_the_output_it_had_produced(self) -> None:
+        code, stdout, stderr = run_shell("echo started; sleep 3", self.tmp, timeout=1)
+
+        self.assertEqual(code, 124)
+        self.assertEqual(stdout, "started\n")
+        self.assertEqual(stderr.strip(), "command timed out after 1s")
+
+    def test_an_interrupted_command_is_taken_down_with_it(self) -> None:
+        # The command runs in a session of its own, so a Ctrl-C in the terminal
+        # no longer reaches it: run_shell has to end it itself, at once — not
+        # merely wait until it finishes.
+        pid_file = self.tmp / "child.pid"
+        timer = threading.Timer(0.5, os.kill, [os.getpid(), signal.SIGINT])
+        started = time.monotonic()
+        timer.start()
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                run_shell(f"sh -c 'echo $$ > {pid_file}; sleep 5' & wait", self.tmp, timeout=60)
+        finally:
+            timer.cancel()
+        self.assertLess(time.monotonic() - started, 3, "the command outlived the interrupt")
+
+        pid = int(pid_file.read_text(encoding="utf-8"))
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+
 
 class BadValuesTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -214,6 +302,26 @@ class BadValuesTests(unittest.TestCase):
         code, _out, err = run("next", "--path", str(self.project))
         self.assertEqual(code, 2)
         self.assertIn("layout must be none, webapp, service, plugin", err)
+
+    def assert_single_line_error(self, code: int, err: str) -> None:
+        self.assertEqual(code, 2)
+        self.assertTrue(err.startswith("galadon: "), err)
+        self.assertEqual(len(err.strip().splitlines()), 1, err)
+        self.assertIn("codec can't decode", err)
+
+    def test_a_spec_that_is_not_utf8_is_reported_not_crashed(self) -> None:
+        (self.project / "spec" / "spec.md").write_bytes(b"# demo spec\n\n\xff\xfe\n")
+
+        code, _out, err = run("next", "--path", str(self.project))
+
+        self.assert_single_line_error(code, err)
+
+    def test_a_config_that_is_not_utf8_is_reported_not_crashed(self) -> None:
+        (self.project / "galadon.yaml").write_bytes(b"project: \xff\xfe\n")
+
+        code, _out, err = run("next", "--path", str(self.project))
+
+        self.assert_single_line_error(code, err)
 
 
 class VerificationBindingTests(unittest.TestCase):
@@ -344,6 +452,56 @@ class AcceptanceScopeTests(unittest.TestCase):
             encoding="utf-8",
         )
         self.assertEqual(unchecked_acceptance(project, load_config(project)), 1)
+
+    def ship_project(self, spec: str) -> Path:
+        tmp = Path(tempfile.mkdtemp(prefix="galadon-accept-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        project = tmp / "demo"
+        (project / "spec").mkdir(parents=True)
+        (project / "spec" / "spec.md").write_text(spec, encoding="utf-8")
+        server = ProbeServer()
+        self.addCleanup(server.stop)
+        (project / "galadon.yaml").write_text(
+            "project: demo\ntemplate: web\n"
+            "deploy:\n"
+            f"  probe_url: '{server.url}'\n"
+            "  probe_expect: abc1234\n"
+            "checks:\n"
+            "  build: 'true'\n"
+            "  test: 'true'\n",
+            encoding="utf-8",
+        )
+        return project
+
+    def assert_gate_holds(self, project: Path, detail: str) -> None:
+        code, out, _err = run("check", "--path", str(project))
+        self.assertEqual(code, 1)
+        self.assertIn(f"[1] spec: spec/spec.md {detail}", out)
+
+        code, out, err = run("ship", "--path", str(project), "--json")
+
+        self.assertNotEqual(code, 0, out)
+        self.assertNotIn("Traceback", err)
+        self.assertFalse((project / "release" / "release.json").exists(), "nothing was released")
+
+    def test_an_h3_acceptance_heading_does_not_pass_the_gate(self) -> None:
+        # "## Acceptance" is a substring of "### Acceptance", so unticked boxes
+        # under the smaller heading read as a complete spec with nothing open.
+        project = self.ship_project(
+            "# spec\n\n## Problem\n\np\n\n### Acceptance\n\n- [ ] a\n\n## Non-goals\n\nn\n"
+        )
+
+        self.assert_gate_holds(project, "is missing ## Acceptance")
+
+    def test_an_acceptance_section_without_a_checkbox_does_not_pass_the_gate(self) -> None:
+        # The spec's only checkbox sat under Non-goals, so "at least one
+        # checkbox" held while the acceptance section had nothing to tick.
+        project = self.ship_project(
+            "# spec\n\n## Problem\n\np\n\n## Acceptance\n\nIt works.\n\n"
+            "## Non-goals\n\n- [x] nothing else\n"
+        )
+
+        self.assert_gate_holds(project, "has no checkbox under ## Acceptance")
 
 
 class DoneActionTests(unittest.TestCase):

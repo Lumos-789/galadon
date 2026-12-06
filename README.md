@@ -71,10 +71,17 @@ layout ships a filled-in spec and real checks instead (see Layouts below).
 `ship` refuses — before it builds or touches a host — while any of these holds:
 
 - the loop has already shipped: write the retro or run `galadon new`;
-- the tree has uncommitted or untracked changes (git that cannot answer is an
-  error, not a clean tree);
+- the tree has uncommitted or untracked changes (git that cannot answer — a
+  broken repository, or no runnable git while a `.git` is there — is an error,
+  not a clean tree);
 - a criterion under `## Acceptance` in the spec is still unticked;
 - the target is a protected environment and `--yes-prod` is missing.
+
+The spec gate is literal: `## Problem`, `## Acceptance` and `## Non-goals`
+have to be `##` headings at the line start, and the acceptance section has to
+hold at least one checkbox. A `### Acceptance` heading, or an acceptance
+section with no checkbox in it, fails `check` by name; both used to let an
+unticked spec ship.
 
 A green `check` is bound to the commit and the uncommitted files it ran
 against. Change the project afterwards and `next` sends you back to `verify`.
@@ -82,8 +89,12 @@ Committing exactly what was checked does not count as a change. A project
 that nothing versions is not bound.
 
 `ship --dry-run` prints the plan and every reason a real ship would refuse. It
-runs no check and writes nothing. A failed `check` prints the failing
-command's stderr, not just its exit code.
+runs no check and writes nothing — not even the `.agents/` slots the other
+commands restore on a fresh clone. A failed `check` prints the failing
+command's stderr, not just its exit code. The checks run under
+`checks.timeout` (default 300 seconds): a timeout kills the whole command, not
+only the shell that started it, and counts as a failure (exit 124). Output
+that is not UTF-8 is replaced, not a crash.
 
 `galadon new` archives the check record, the release record and the retro, so
 the next loop gets a `learn` phase of its own.
@@ -247,6 +258,10 @@ reverse proxy answers while its upstream restarts, are retried inside
 `probe_ready_seconds`. Any other HTTP status is final and still has to carry
 the build's commit.
 
+Every release is named after the build's commit, so `ship` refuses a project
+that has none before it builds anything; `--dry-run` lists it under
+`would_refuse`.
+
 `deploy.adapter: local` uses the same release tree under
 `deploy.options.root` (default `.galadon/deploy`):
 `releases/<timestamp>-<version>`, an atomic `current` switch, a retained
@@ -268,9 +283,12 @@ ports:
 Each entry points at code or templates inside the project. When it names a
 class, Galadon instantiates it. A `DeployPort` provides `describe`, `build`,
 `migrate`, `release`, `probe`, `rollback`, `bootstrap`, `teardown` and a
-`name`; `preflight` is optional. A `RolePort` provides `assign(phase)`. A
-template root may add profiles, which `--template` then accepts. `k8s` is
-still a declared adapter with no implementation: this is how you connect one.
+`name`; `preflight` is optional, and so is `requires_commit = True`, which
+makes `ship` refuse a project without a commit before it builds. `probe()` has
+to return a `ProbeResult`; anything else counts as a failed probe. A
+`RolePort` provides `assign(phase)`. A template root may add profiles, which
+`--template` then accepts. `k8s` is still a declared adapter with no
+implementation: this is how you connect one.
 
 ## Side effects
 
@@ -286,9 +304,11 @@ Read this before pointing it at a machine you care about.
 - `ship` writes an immutable release, switches `current` atomically and keeps
   `previous`; the `ssh` adapter also restarts the service. It then probes the
   release. A failed probe rolls back to `previous`, re-probes it and exits
-  non-zero; on a first release it removes `current` instead. After a successful
-  switch it deletes the oldest releases beyond `options.keep_releases`, never
-  the live or the previous one, and lists them in the release record.
+  non-zero — unless a later release has already switched `current`, in which
+  case nothing is rolled back and the record says `superseded`; on a first
+  release it removes `current` instead. After a successful switch it deletes
+  the oldest releases beyond `options.keep_releases`, never the live or the
+  previous one, and lists them in the release record.
 - `teardown --yes` removes the unit, the marked proxy block, the release tree
   and the system user, but only if the root still carries the `bootstrap`
   marker.

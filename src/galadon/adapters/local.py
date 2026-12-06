@@ -237,6 +237,14 @@ class LocalCommandAdapter:
     def rollback(self, ctx: DeployContext, release: Release) -> None:
         layout = self._layout(ctx)
         with deploy_lock(layout):
+            # The deploy lock ends with `release`; a later ship may already
+            # have switched `current`. Rolling back now would take that
+            # release offline, so only a release still on `current` is undone.
+            live = layout.current.resolve() if layout.current.is_symlink() else None
+            mine = Path(str(release.metadata["release_dir"])).resolve()
+            if live is not None and live != mine:
+                release.metadata["rollback"] = {"superseded": True, "ok": False, "live": str(live)}
+                return
             if not layout.previous.is_symlink():
                 # No previous link means nothing was live before this release
                 # (`release` only skips the link when there was no `current`).

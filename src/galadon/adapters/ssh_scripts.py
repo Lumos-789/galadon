@@ -159,12 +159,23 @@ printf 'GALADON_OK=1\\n'
 """
 
 
-def rollback_script(root: str, service: str) -> str:
+def rollback_script(root: str, service: str, release_dir: str) -> str:
+    """Undo `release_dir`, and only while `current` still points at it: a
+    later ship may have switched `current` since, and restoring `previous`
+    would take that release offline."""
     return f"""set -euo pipefail
 {REMOTE_PATH}
 root={quote(root)}
 service={quote(service)}
-{shell_lock()}if [ ! -L "$root/previous" ] && [ ! -e "$root/previous" ]; then
+release={quote(release_dir)}
+{shell_lock()}live=""
+if [ -L "$root/current" ]; then live=$(readlink -f "$root/current"); fi
+if [ -n "$live" ] && [ "$live" != "$(readlink -f "$release")" ]; then
+  printf 'GALADON_SUPERSEDED=1\\n'
+  printf 'GALADON_CURRENT=%s\\n' "$live"
+  exit 0
+fi
+if [ ! -L "$root/previous" ] && [ ! -e "$root/previous" ]; then
   rm -f "$root/current"
   systemctl stop "$service"
   printf 'GALADON_FIRST_RELEASE=1\\n'

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import signal
 import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -15,10 +16,9 @@ class StateFileError(ValueError):
 
 
 class GitError(RuntimeError):
-    """git is installed but cannot answer for this project.
-
-    A corrupt repository or a permission problem used to read as "no git here",
-    which switched the ship guard off without a word.
+    """git cannot answer for a project that sits in a repository: a corrupt
+    repository, a permission problem, or no runnable git. Any of them used to
+    read as "no git here", which switched the ship guard off without a word.
     """
 
 
@@ -92,7 +92,7 @@ def digest_path(path: Path) -> str:
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess | None:
-    """None when git is not installed at all. GIT_OPTIONAL_LOCKS keeps git from
+    """None when git cannot be run at all. GIT_OPTIONAL_LOCKS keeps git from
     rewriting the project's index, so asking about the tree never touches it."""
     try:
         return subprocess.run(
@@ -123,6 +123,13 @@ def _repo_marker(root: Path) -> Path | None:
 def git_context(root: Path) -> GitContext:
     top = _git(root, "rev-parse", "--show-toplevel")
     if top is None:
+        marker = _repo_marker(root)
+        if marker is not None:
+            # No runnable git, but a repository is here: that is not "nothing versions this".
+            raise GitError(
+                f"git cannot be run, but {marker} marks a repository around {root}; "
+                "a repository that cannot answer is not an unversioned project"
+            )
         return _unversioned()
     if top.returncode != 0:
         if "not a git repository" in top.stderr:
@@ -208,6 +215,19 @@ def git_changed_paths(root: Path, context: GitContext, before: str, after: str) 
     return paths
 
 
+def _kill_process_group(proc: subprocess.Popen) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def _captured(output: str | bytes | None) -> str:
+    if output is None:
+        return ""
+    return output.decode("utf-8", errors="replace") if isinstance(output, bytes) else output
+
+
 def run_shell(
     command: str,
     cwd: Path,
@@ -217,23 +237,27 @@ def run_shell(
     merged = os.environ.copy()
     if env:
         merged.update(env)
-    try:
-        proc = subprocess.run(
-            command,
-            cwd=str(cwd),
-            shell=True,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            env=merged,
-            check=False,
-        )
-        return proc.returncode, proc.stdout, proc.stderr
-    except subprocess.TimeoutExpired as exc:
-        stdout = exc.stdout or ""
-        stderr = exc.stderr or ""
-        if isinstance(stdout, bytes):
-            stdout = stdout.decode(errors="replace")
-        if isinstance(stderr, bytes):
-            stderr = stderr.decode(errors="replace")
-        return 124, stdout, stderr + f"\ncommand timed out after {timeout}s"
+    # A session of its own, so that a timeout kills the whole command: killing
+    # only the shell left what it had started running.
+    with subprocess.Popen(
+        command,
+        cwd=str(cwd),
+        shell=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        encoding="utf-8",
+        errors="replace",
+        env=merged,
+        start_new_session=True,
+    ) as proc:
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            _kill_process_group(proc)
+            return 124, _captured(exc.stdout), _captured(exc.stderr) + f"\ncommand timed out after {timeout}s"
+        except BaseException:
+            # A Ctrl-C in the terminal no longer reaches the command; it ends here.
+            _kill_process_group(proc)
+            proc.wait()
+            raise
+    return proc.returncode, stdout, stderr

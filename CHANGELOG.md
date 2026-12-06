@@ -1,5 +1,68 @@
 # Changelog
 
+## 0.3.9
+
+A review of the 0.3.8 code found more to fix; the first batch is in here.
+
+- `npm test` passes on a clean checkout. It could not: the packaging test
+  modelled the `files` entries with a bare directory walk, so it counted the
+  bytecode that importing `galadon` — the line above it in the same file —
+  writes under `src/`, and its "no bytecode ships" assertion was false in
+  every normal interpreter. Neither release channel ships bytecode (`npm
+  pack` deletes it in `prepack`, the ZCode payload tool skips it), so the
+  model does not count it either. The npm check no longer packs the live
+  tree: it stages the package in a temporary directory with two bytecode
+  decoys planted and packs that, so removing `prepack` fails a test instead
+  of silently shipping bytecode.
+- Every `ssh` ship crashed in `release`. The adapter's default clock used
+  `timezone`, whose import 0.3.8 dropped, and `adapter_for` builds the
+  adapter with that clock; the tests inject one, so they stayed green. The
+  build and the migrate had already run, and no release record was written.
+- A rollback no longer undoes a later release. `release` gives up the deploy
+  lock before the probe runs, so a second ship could switch `current` in the
+  meantime; the first ship's rollback then switched `current` back to its own
+  failed release, and both ships reported a clean rollback. A rollback now
+  only acts while `current` still points at the release being rolled back.
+  When a later release has taken over, nothing is switched and nothing is
+  re-probed: the record says so (`rollback.superseded`, with `live` naming
+  what is live), `ship` prints the same and still exits non-zero.
+- A `DeployPort` whose `probe()` returns something other than a
+  `ProbeResult` — `None`, say — crashed `ship` with the new release live: no
+  rollback, no record. It is a failed probe now.
+- The acceptance gate could be passed two ways. The headings were matched as
+  substrings, so `### Acceptance` passed for `## Acceptance` while the
+  unchecked count, anchored at the line start, saw no section at all; and
+  "at least one checkbox" looked anywhere in the spec, so an acceptance
+  section without a checkbox passed on one listed under Non-goals. Both
+  shipped. The three headings must be `##` headings at the line start and the
+  acceptance section must hold at least one checkbox; `check` names what is
+  missing.
+- The `ssh` adapter needs a commit and says so before the build. The check
+  sat inside `release`, after the build and the migrate had run, and
+  `--dry-run` did not mention it. `ship` now refuses such a project up front
+  and `--dry-run` lists it under `would_refuse`; a `DeployPort` asks for the
+  same with `requires_commit = True`.
+- `ship --dry-run` writes nothing, as documented. On a fresh clone of a
+  layout project it created the six `.agents/` slots: every command restored
+  them before it looked at `--dry-run`.
+- A machine without git no longer reads a repository as "not versioned".
+  When git could not be run at all, a project with a `.git` above it shipped
+  with the uncommitted-changes guard off and `commit: null` on the record.
+  That is an error now. A directory with no `.git` anywhere above it is still
+  simply not versioned.
+- A check that prints something that is not UTF-8 no longer crashes `check`
+  with a traceback and no record: the bytes are replaced. The `ssh` adapter's
+  local commands decode the same way, and a spec or `galadon.yaml` that is
+  not UTF-8 is a one-line error.
+- `checks.timeout` kills the whole command. It killed only `/bin/sh`, and
+  what the command had started went on writing into the project. The command
+  runs in a session of its own now, and a timeout — or a Ctrl-C — takes the
+  whole process group down. The exit code is still 124.
+- Tests: `run_shell` had no direct tests; it has them for output that is not
+  UTF-8, a timeout, the exit code and an interrupt. The rollback that a later
+  release superseded is covered on the local adapter, on the bash the `ssh`
+  adapter sends, and through the CLI.
+
 ## 0.3.8
 
 A full review of 0.3.7 found sixteen things to fix; all of them are in here.

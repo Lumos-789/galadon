@@ -24,8 +24,10 @@ from helpers import ProbeServer  # noqa: E402
 
 class ProbeHandler(BaseHTTPRequestHandler):
     body = b'{"ok": true, "commit": "good123"}'
+    requests = 0
 
     def do_GET(self) -> None:  # noqa: N802
+        ProbeHandler.requests += 1
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(self.body)))
@@ -62,6 +64,7 @@ class LocalAdapterTests(unittest.TestCase):
         import shutil
 
         ProbeHandler.body = b'{"ok": true, "commit": "good123"}'
+        ProbeHandler.requests = 0
         self.server.shutdown()
         self.server.server_close()
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -122,6 +125,47 @@ class LocalAdapterTests(unittest.TestCase):
             (self.deploy_root / "current").resolve(),
             Path(first.metadata["release_dir"]).resolve(),
         )
+
+    def test_a_rollback_does_not_undo_the_release_that_superseded_it(self) -> None:
+        # Ship A releases, ship B releases after it, then A's probe fails.
+        # A's rollback used to switch `current` back to A — the release A had
+        # just judged bad — and both ships reported a clean rollback.
+        first = self.adapter.release(self.ctx, self.artifact())
+        self.ctx.commit = "next111"
+        second = self.adapter.release(self.ctx, self.artifact())
+        requests = ProbeHandler.requests
+
+        self.adapter.rollback(self.ctx, first)
+
+        self.assertEqual(
+            (self.deploy_root / "current").resolve(),
+            Path(second.metadata["release_dir"]).resolve(),
+        )
+        self.assertEqual(
+            first.metadata["rollback"],
+            {
+                "superseded": True,
+                "ok": False,
+                "live": str(Path(second.metadata["release_dir"]).resolve()),
+            },
+        )
+        self.assertEqual(ProbeHandler.requests, requests, "a superseded rollback probes nothing")
+        self.assertNotIn("rollback", second.metadata)
+
+    def test_rollback_refuses_while_another_deployment_holds_the_lock(self) -> None:
+        release = self.adapter.release(self.ctx, self.artifact())
+        lock = self.deploy_root / "shared" / "deploy.lock"
+        with lock.open("a+") as handle:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                with self.assertRaises(DeployError) as caught:
+                    self.adapter.rollback(self.ctx, release)
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+        self.assertIn("another deployment holds", str(caught.exception))
+        self.assertNotIn("rollback", release.metadata, "nothing is decided without the lock")
+        self.assertTrue((self.deploy_root / "current").is_symlink(), "current is left alone")
 
     def test_rollback_recheck_honors_a_static_probe_expect(self) -> None:
         self.write_config(probe_expect="v9.9.9")
