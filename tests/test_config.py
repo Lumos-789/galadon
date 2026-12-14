@@ -281,6 +281,20 @@ class ConfigTests(unittest.TestCase):
         self.assertIn("deploy.envs.prod", str(caught.exception))
         self.assertIn("remote_root", str(caught.exception))
 
+    def test_an_environment_left_empty_overrides_nothing(self) -> None:
+        # `prod:` with nothing under it parses to None. The validator took that
+        # for an empty mapping, and the merge then crashed with a TypeError.
+        (self.tmp / "galadon.yaml").write_text(
+            "project: demo\ntemplate: web\n"
+            "checks:\n  build: 'true'\n  test: 'true'\n"
+            "deploy:\n  adapter: local\n  env: test\n  build: 'make'\n  envs:\n    prod:\n",
+            encoding="utf-8",
+        )
+
+        deploy = load_config(self.tmp, env="prod").deploy
+
+        self.assertEqual((deploy.env, deploy.build, deploy.protected), ("prod", "make", True))
+
     def test_protection_is_heuristic_unless_declared(self) -> None:
         data = json.loads(json.dumps(BASE))
         data["deploy"]["envs"] = {

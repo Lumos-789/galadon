@@ -267,29 +267,32 @@ def _deploy_view(deploy_raw: dict[str, Any], override: dict[str, Any], name: str
 
 
 def _load_deploy(deploy_raw: dict[str, Any], env: str | None, custom: bool) -> DeployConfig:
-    envs_raw = _mapping(deploy_raw.get("envs"), "deploy.envs")
-    for name, override in envs_raw.items():
+    overrides: dict[str, dict[str, Any]] = {}
+    for name, override in _mapping(deploy_raw.get("envs"), "deploy.envs").items():
         if not isinstance(name, str) or not _NAME.fullmatch(name):
             raise ConfigError(f"galadon.yaml: deploy.envs has an invalid environment name: {name!r}")
-        unknown = sorted(set(str(key) for key in _mapping(override, f"deploy.envs.{name}")) - set(_ENV_FIELDS))
+        # Read once: an environment left empty (`prod:`) is the empty mapping.
+        override = _mapping(override, f"deploy.envs.{name}")
+        unknown = sorted(set(str(key) for key in override) - set(_ENV_FIELDS))
         if unknown:
             raise ConfigError(
                 f"galadon.yaml: deploy.envs.{name} has unknown keys: {', '.join(unknown)} "
                 f"(allowed: {', '.join(_ENV_FIELDS)})"
             )
+        overrides[name] = override
 
     default_env = _string(deploy_raw.get("env", "test"), "deploy.env").strip()
     if not default_env:
         raise ConfigError("galadon.yaml: deploy.env must not be empty")
     selected = env if env is not None else default_env
-    if selected != default_env and selected not in envs_raw:
+    if selected != default_env and selected not in overrides:
         raise ConfigError(
             f"galadon.yaml defines no deploy.envs.{selected} (defined: "
-            f"{', '.join(envs_raw) or 'none'}); add it, or target {default_env}"
+            f"{', '.join(overrides) or 'none'}); add it, or target {default_env}"
         )
 
     views: dict[str, dict[str, Any]] = {
-        name: _deploy_view(deploy_raw, override, name) for name, override in envs_raw.items()
+        name: _deploy_view(deploy_raw, override, name) for name, override in overrides.items()
     }
     if default_env not in views:
         views[default_env] = _deploy_view(deploy_raw, {}, default_env)
@@ -303,14 +306,14 @@ def _load_deploy(deploy_raw: dict[str, Any], env: str | None, custom: bool) -> D
         raise ConfigError("galadon.yaml: deploy.adapter must be local, ssh or k8s")
 
     for name, view in views.items():
-        where = f"deploy.envs.{name}" if name in envs_raw else "deploy"
+        where = f"deploy.envs.{name}" if name in overrides else "deploy"
         if adapter == "ssh":
             _validate_ssh_options(view["options"], _blank_is_empty(view["artifact"], f"{where}.artifact").strip(), where)
         _validate_options(view["options"], where)
 
     view = views[selected]
-    where = f"deploy.envs.{selected}" if selected in envs_raw else "deploy"
-    override = _mapping(envs_raw.get(selected), f"deploy.envs.{selected}")
+    where = f"deploy.envs.{selected}" if selected in overrides else "deploy"
+    override = overrides.get(selected, {})
     protected = (
         _boolean(override["protected"], f"deploy.envs.{selected}.protected")
         if "protected" in override
@@ -326,7 +329,7 @@ def _load_deploy(deploy_raw: dict[str, Any], env: str | None, custom: bool) -> D
         probe_expect=_blank_is_empty(view["probe_expect"], f"{where}.probe_expect").strip(),
         artifact=_blank_is_empty(view["artifact"], f"{where}.artifact").strip(),
         options=dict(view["options"]),
-        envs=tuple(envs_raw),
+        envs=tuple(overrides),
         protected=protected,
     )
 

@@ -295,6 +295,39 @@ class GaladonCliTests(unittest.TestCase):
         finally:
             server.stop()
 
+    def test_local_ship_records_a_rollback_whose_reprobe_fails(self) -> None:
+        # The re-probe after a rollback used to pass on any HTTP 200 whose body
+        # was not JSON, so a service that was still broken read as rolled back.
+        self.write_spec()
+        dist = self.project / "dist"
+        dist.mkdir()
+        (dist / "version.txt").write_text("v9.9.9\n", encoding="utf-8")
+        answer = {"body": "v9.9.9\n"}
+
+        server = ProbeServer(handler=lambda _n: (200, answer["body"]))
+        try:
+            set_probe(self.project, server.url, "v9.9.9", artifact="dist")
+            code, out, err = run("ship", "--path", str(self.project), "--env", "test", "--json")
+            self.assertEqual(code, 0, out + err)
+
+            self.write_retro()
+            self.assertEqual(run("new", "--path", str(self.project))[0], 0)
+            self.assertEqual(run("check", "--path", str(self.project))[0], 0)
+            (dist / "version.txt").write_text("broken999\n", encoding="utf-8")
+            # Broken whatever release is live, like a service that cannot start.
+            answer["body"] = "broken999\n"
+
+            code, out, err = run("ship", "--path", str(self.project), "--env", "test", "--json")
+
+            self.assertEqual(code, 1, out + err)
+            self.assertIn("probe failed; rollback failed: rolled back to", err)
+            self.assertNotIn("is live again", err)
+            release = self.release_record()
+            self.assertFalse(release["rollback"]["ok"])
+            self.assertIn("expected 'v9.9.9', got 'broken999'", release["rollback"]["error"])
+        finally:
+            server.stop()
+
     def test_actual_commit_comes_from_the_probe_not_build_metadata(self) -> None:
         self.write_spec()
         self.repo()
@@ -401,6 +434,95 @@ class GaladonCliTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertFalse(json.loads(out)["ok"])
         self.assertEqual(self.phase(), "verify")
+
+    def test_check_at_done_runs_the_learn_gate_and_keeps_the_check_record(self) -> None:
+        # With the retro written the loop is `done`, but `check` ran the build
+        # and the tests again and overwrote the check record: one failing test
+        # sent a finished loop back to `verify` and blocked `galadon new`.
+        self.write_spec()
+        self.write_retro()
+        record = '{"ok": true}\n'
+        (self.project / ".galadon" / "checks.json").write_text(record, encoding="utf-8")
+        (self.project / "release" / "release.json").write_text(record, encoding="utf-8")
+        data = self.config()
+        data["checks"]["test"] = "touch test-ran.txt; false"
+        self.set_config(data)
+        self.assertEqual(self.phase(), "done")
+
+        code, out, err = run("check", "--path", str(self.project), "--json")
+
+        self.assertEqual(code, 0, out + err)
+        report = json.loads(out)
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["phase"], "done")
+        self.assertEqual(report["next"]["phase"], "done")
+        self.assertEqual([item["id"] for item in report["results"]], ["learn"])
+        self.assertFalse((self.project / "test-ran.txt").exists(), "no build and no tests ran")
+        self.assertEqual((self.project / ".galadon" / "checks.json").read_text(encoding="utf-8"), record)
+        code, out, err = run("new", "--path", str(self.project), "--json")
+        self.assertEqual(code, 0, out + err)
+
+    def test_a_check_before_the_spec_is_done_leaves_no_check_record(self) -> None:
+        # The failed spec gate was written to `.galadon/checks.json` as a failed
+        # verification, so a finished spec started at `verify`, not `build`.
+        marker = self.project / "test-ran.txt"
+        data = self.config()
+        data["checks"]["test"] = f"touch {marker}"
+        self.set_config(data)
+        self.assertEqual(self.phase(), "spec")
+
+        code, out, err = run("check", "--path", str(self.project), "--json")
+
+        self.assertEqual(code, 1, out + err)
+        report = json.loads(out)
+        self.assertEqual((report["ok"], report["phase"]), (False, "spec"))
+        self.assertEqual([item["id"] for item in report["results"]], ["spec"])
+        self.assertFalse(marker.exists(), "nothing was verified")
+        self.assertFalse((self.project / ".galadon" / "checks.json").exists())
+        self.assertFalse((self.project / "verify" / "evidence.md").exists())
+
+        self.write_spec()
+
+        self.assertEqual(self.phase(), "build")
+
+    def test_a_failed_spec_gate_keeps_the_records_of_the_last_green_check(self) -> None:
+        self.write_spec()
+        self.assertEqual(run("check", "--path", str(self.project))[0], 0)
+        records = {
+            path: path.read_text(encoding="utf-8")
+            for path in (
+                self.project / ".galadon" / "checks.json",
+                self.project / "verify" / "evidence.md",
+            )
+        }
+        (self.project / "spec" / "spec.md").write_text("# spec\n\nTODO: rewrite\n", encoding="utf-8")
+
+        code, out, err = run("check", "--path", str(self.project), "--json")
+
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("still contains TODO", json.loads(out)["results"][0]["stdout"])
+        for path, text in records.items():
+            self.assertEqual(path.read_text(encoding="utf-8"), text, path)
+
+    def test_a_retro_with_smaller_headings_does_not_pass_the_learn_gate(self) -> None:
+        # The two headings were matched as substrings, so `### What changed`
+        # passed for `## What changed` and a loop reached `done` without a retro.
+        self.write_spec()
+        record = '{"ok": true}\n'
+        (self.project / ".galadon" / "checks.json").write_text(record, encoding="utf-8")
+        (self.project / "release" / "release.json").write_text(record, encoding="utf-8")
+        (self.project / "wiki" / "retro.md").write_text(
+            "# demo retro\n\n### What changed\n\nShipped the demo service.\n\n### Next\n\nAdd authentication.\n",
+            encoding="utf-8",
+        )
+
+        code, out, err = run("check", "--path", str(self.project), "--json")
+
+        self.assertEqual(code, 1, out + err)
+        report = json.loads(out)
+        self.assertEqual((report["ok"], report["phase"]), (False, "learn"))
+        self.assertEqual(report["results"][0]["stdout"], "wiki/retro.md is missing ## What changed")
+        self.assertEqual(self.phase(), "learn")
 
     def test_production_requires_explicit_confirmation(self) -> None:
         self.write_spec()

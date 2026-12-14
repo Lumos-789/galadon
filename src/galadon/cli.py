@@ -71,6 +71,33 @@ def _require_confirmation(config, args: argparse.Namespace, action: str) -> None
         )
 
 
+def _kept_config_refusal(
+    root: Path, current: ProjectConfig, asked: dict[str, str | None]
+) -> ConfigError | None:
+    """Why `init --force` cannot do what the flags ask — None when it can. The
+    `galadon.yaml` that is already there is kept, so only what it names can be
+    rendered."""
+    problems: list[str] = []
+    flags: list[str] = []
+    if (current.layout, current.stack) != (asked["layout"], asked["stack"]):
+        problems.append(f"layout {current.layout} / {current.stack}")
+        flags.append(f"--layout {current.layout}")
+        if current.layout != "none":
+            flags.append(f"--stack {current.stack}")
+    # `--template` and `--role` are the file's unless the flags name another.
+    for name in ("template", "role"):
+        kept = getattr(current, name)
+        if asked[name] and asked[name] != kept:
+            problems.append(f"{name} {kept}")
+            flags.append(f"--{name} {kept}")
+    if not problems:
+        return None
+    return ConfigError(
+        f"{root} already has a galadon.yaml with {' and '.join(problems)}; init keeps that file "
+        f"and only adds missing files, so run again with {' '.join(flags)}"
+    )
+
+
 def cmd_init(args: argparse.Namespace) -> int:
     if args.list_layouts:
         print(layout_listing())
@@ -85,15 +112,18 @@ def cmd_init(args: argparse.Namespace) -> int:
         )
     current = None
     if config_path.is_file():
-        # Rendering only adds files, so the yaml is never rewritten. A layout
-        # or stack the file does not name could not be honoured.
+        # Rendering only adds files, so the yaml is never rewritten: a layout,
+        # stack, profile or role it does not name could not be honoured.
         current = load_config(root)
-        if (current.layout, current.stack) != (args.layout, stack):
-            raise ConfigError(
-                f"{root} already has a galadon.yaml with layout {current.layout} / {current.stack}; "
-                f"init only adds missing files, so set layout: {args.layout}, stack: {stack} "
-                "in that file and run again"
-            )
+        refusal = _kept_config_refusal(
+            root,
+            current,
+            {"layout": args.layout, "stack": stack, "template": args.template, "role": args.role},
+        )
+        if refusal is not None:
+            raise refusal
+    template = current.template if current else args.template or "web"
+    role = current.role if current else args.role or "solo"
     # Nothing is created before the template root and profile are known to be
     # usable: a bad `--template` must not leave an empty directory behind.
     # A project that already has a config keeps its own name in added files.
@@ -101,8 +131,8 @@ def cmd_init(args: argparse.Namespace) -> int:
     provider = FileTemplateProvider(template_dir(current) if current else None)
     result = provider.render(
         root,
-        args.template,
-        args.role,
+        template,
+        role,
         name,
         layout=args.layout,
         stack=stack,
@@ -153,10 +183,18 @@ def cmd_next(args: argparse.Namespace) -> int:
 def cmd_check(args: argparse.Namespace) -> int:
     root, config = _load(args)
     phase = infer_phase(root, config)
-    report = check_learn(root, config) if phase == "learn" else run_checks(root, config)
+    # `done` is the learn gate passed: the retro and the layout are all it has.
+    report = check_learn(root, config) if phase in {"learn", "done"} else run_checks(root, config)
     payload = _sync_agents(root, config)
     if args.json:
-        print(json.dumps({**report, "next": payload}, ensure_ascii=False, indent=2))
+        # `phase` is the loop's phase, as the text output and `next` report it.
+        print(
+            json.dumps(
+                {**report, "phase": payload["phase"], "next": payload},
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
     else:
         print(f"Galadon check: {'PASS' if report['ok'] else 'FAIL'}")
         for item in report["results"]:
@@ -330,14 +368,12 @@ def cmd_ship(args: argparse.Namespace) -> int:
         }
         try:
             adapter.rollback(ctx, release)
-            info = release.metadata.get("rollback", {})
-            rollback.update(info)
-            rollback["attempted"] = True
-            rollback["ok"] = bool(info.get("ok", True))
         except DeployError as exc:
-            _rollback_failed(rollback, release, str(exc))
+            _record_rollback(rollback, release, str(exc))
         except Exception as exc:  # never leave a failed release live because the rollback crashed
-            _rollback_failed(rollback, release, f"{type(exc).__name__}: {exc}")
+            _record_rollback(rollback, release, f"{type(exc).__name__}: {exc}")
+        else:
+            _record_rollback(rollback, release)
         if rollback.get("superseded"):
             print(
                 "galadon: probe failed; current was switched to a later release, "
@@ -415,11 +451,24 @@ def cmd_ship(args: argparse.Namespace) -> int:
     return 0 if probe.ok else 1
 
 
-def _rollback_failed(rollback: dict, release, error: str) -> None:
-    rollback.update(release.metadata.get("rollback", {}))
+_UNREPORTED_ROLLBACK = (
+    "rollback() reported no boolean `ok`: a DeployPort writes its outcome to "
+    "release.metadata['rollback'], and one without `ok` true or false counts as failed"
+)
+
+
+def _record_rollback(rollback: dict, release, error: str | None = None) -> None:
+    """Merge what the port wrote into the record. A rollback that raised, or
+    that left no boolean `ok`, is recorded as failed."""
+    info = release.metadata.get("rollback")
+    info = info if isinstance(info, dict) else {}
+    rollback.update(info)
     rollback["attempted"] = True
-    rollback["ok"] = False
-    rollback["error"] = error
+    if error is None and not isinstance(info.get("ok"), bool):
+        error = _UNREPORTED_ROLLBACK
+    rollback["ok"] = error is None and info["ok"] is True
+    if error is not None:
+        rollback["error"] = error
 
 
 def cmd_bootstrap(args: argparse.Namespace) -> int:
@@ -460,10 +509,15 @@ def build_parser() -> argparse.ArgumentParser:
     init.add_argument("--name", default="", help="Project name; defaults to the directory name.")
     init.add_argument(
         "--template",
-        default="web",
-        help=f"Template profile: {', '.join(TEMPLATES)}; a custom template root may add more.",
+        default=None,
+        help=f"Template profile: {', '.join(TEMPLATES)} (default: web); a custom template root may add more.",
     )
-    init.add_argument("--role", choices=["solo", "six-ring", "orchestrator"], default="solo")
+    init.add_argument(
+        "--role",
+        choices=["solo", "six-ring", "orchestrator"],
+        default=None,
+        help="Role preset to write into galadon.yaml (default: solo).",
+    )
     init.add_argument(
         "--layout",
         choices=list(LAYOUTS),

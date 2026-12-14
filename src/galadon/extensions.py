@@ -52,8 +52,8 @@ def _locate(root: Path, module_name: str) -> ModuleSpec | None:
 
 
 def _forget_project_modules(root: Path, before: set[str]) -> None:
-    """Drop the modules a port import just brought in from the project, so a
-    later load — here or in another project — reads them from disk again."""
+    """Drop the modules a port import brought in from the project, so a later
+    load — here or in another project — reads them from disk again."""
     prefix = os.path.abspath(root).rstrip(os.sep) + os.sep
     for name, module in list(sys.modules.items()):
         origin = getattr(module, "__file__", None)
@@ -63,13 +63,33 @@ def _forget_project_modules(root: Path, before: set[str]) -> None:
             del sys.modules[name]
 
 
+# The last load leaves the project importable: a port may import a sibling lazily, from `__init__` or a method.
+_kept: tuple[Path, set[str], bool] | None = None
+
+
+def _release() -> None:
+    """Forget what the last load left, so the next one reads from disk again."""
+    global _kept
+    if _kept is None:
+        return
+    root, before, added = _kept
+    _forget_project_modules(root, before)
+    if added and str(root) in sys.path:
+        sys.path.remove(str(root))
+    _kept = None
+
+
 def _load(root: Path, reference: str, what: str) -> Any:
     """Import `module:Attribute` from the project and return what it names: an
     object, or an instance when it names a class."""
+    global _kept
     module_name, _, attribute = reference.partition(":")
+    _release()
+    before = set(sys.modules)
     added = str(root) not in sys.path
     if added:
         sys.path.insert(0, str(root))
+    _kept = (root, before, added)
     try:
         found = _locate(root, module_name)
         if found is None or found.origin in (None, "namespace") or found.loader is None:
@@ -82,7 +102,6 @@ def _load(root: Path, reference: str, what: str) -> Any:
         # on disk now, not a cached copy. A loader refuses to execute a module
         # under a name that is not its own, so the private spec is built
         # around the file that was located.
-        before = set(sys.modules)
         # Inside a package the private name sits under the real package, so
         # the spec's own parent is right and relative imports resolve.
         parent, _, _ = module_name.rpartition(".")
@@ -96,17 +115,21 @@ def _load(root: Path, reference: str, what: str) -> Any:
             raise ConfigError(
                 f"galadon.yaml: {what} {reference!r} failed to import: {type(exc).__name__}: {exc}"
             ) from exc
-        finally:
-            _forget_project_modules(root, before)
-    finally:
-        if added:
-            sys.path.remove(str(root))
-    target = getattr(module, attribute, None)
-    if target is None:
-        raise ConfigError(
-            f"galadon.yaml: {what} points at {reference!r}, but {module_name} has no {attribute}"
-        )
-    return target() if inspect.isclass(target) else target
+        target = getattr(module, attribute, None)
+        if target is None:
+            raise ConfigError(
+                f"galadon.yaml: {what} points at {reference!r}, but {module_name} has no {attribute}"
+            )
+        try:
+            return target() if inspect.isclass(target) else target
+        except Exception as exc:
+            raise ConfigError(
+                f"galadon.yaml: {what} {reference!r} could not be instantiated: {type(exc).__name__}: {exc}"
+            ) from exc
+    except BaseException:
+        # A port that did not load leaves nothing of its project behind.
+        _release()
+        raise
 
 
 def role_policy_for(config: ProjectConfig, root: Path) -> Any:

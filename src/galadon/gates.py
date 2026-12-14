@@ -63,7 +63,8 @@ def layout_result(root: Path, config: ProjectConfig) -> dict[str, Any]:
 
 def run_checks(root: Path, config: ProjectConfig) -> dict[str, Any]:
     results: list[dict[str, Any]] = []
-    ok, detail = spec_ok(root, config)
+    spec_passed, detail = spec_ok(root, config)
+    ok = spec_passed
     results.append({"id": "spec", "command": "", "code": 0 if ok else 1, "stdout": detail, "stderr": ""})
 
     if ok and config.layout != "none":
@@ -127,8 +128,10 @@ def run_checks(root: Path, config: ProjectConfig) -> dict[str, Any]:
         "results": results,
         "binding": verification_binding(root, config),
     }
-    write_json(root / CHECKS_PATH, report)
-    _write_evidence(root, config, report)
+    # Nothing was verified while the spec gate fails, so no record is written.
+    if spec_passed:
+        write_json(root / CHECKS_PATH, report)
+        _write_evidence(root, config, report)
     return report
 
 

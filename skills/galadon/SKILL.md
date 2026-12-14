@@ -58,15 +58,20 @@ and keeps the 0.2.x shape. A non-`none` layout with `--stack python|node` ships
 real checks and a passing test, so `galadon check` is green right after `init`;
 `--stack none` fails loudly with "no checks configured — declare
 checks.build/checks.test". `galadon check` also enforces the layout contract and
-names every missing item: report those instead of creating empty stubs. The
-`.agents/` slots are the exception: git ignores them, so a fresh clone starts
-without them and the commands recreate them.
+names every missing item: report those instead of creating empty stubs. It
+runs the gate of the phase the loop is in: the spec until that is complete —
+no build and no test then, and the check record and the evidence are left
+alone — the checks after that, and only the retro and the layout once the
+loop is `done`. The `.agents/` slots are the exception: git ignores them, so
+a fresh clone starts without them and the commands recreate them.
 
 ## Rules
 
 - Never skip `Verify` or `Ship`.
 - `init` only adds files. `--force` is for a directory that is not empty; what
-  is already there is kept, never overwritten.
+  is already there is kept, never overwritten. An existing `galadon.yaml`
+  decides the layout, stack, profile and role; a flag naming another is
+  refused, so run again with what the file names.
 - `ship` refuses while a criterion under `## Acceptance` in the spec is
   unticked. Tick each one once it is verified; never tick one to get past
   the gate. A green `check` that no longer matches the project sends the loop
@@ -74,12 +79,15 @@ without them and the commands recreate them.
 - The spec gate is literal: `## Problem`, `## Acceptance` and `## Non-goals`
   must be `##` headings, with at least one checkbox under `## Acceptance`.
   When `check` names one as missing, fix the spec; do not demote a heading or
-  move the list elsewhere to get past the gate.
+  move the list elsewhere to get past the gate. The retro gate is literal
+  too: `## What changed` and `## Next` as `##` headings at the line start.
 - Never report ship success without a version probe match.
 - A failed probe rolls back to the previous release and the run exits non-zero.
   A first release that fails leaves nothing live. When a later release has
   already switched `current`, nothing is rolled back and the record says
-  `superseded`: report that, not a rollback.
+  `superseded`: report that, not a rollback. A `DeployPort` of the project's
+  own reports a rollback in `release.metadata['rollback']` with a boolean
+  `ok`; one that reports nothing counts as a failed rollback.
 - Run `ship --dry-run` first; it changes nothing and runs no check.
   `would_refuse` lists only what the loop can see up front; a failing check
   and anything the adapter's `preflight` finds show up in the real ship, so a
@@ -91,6 +99,8 @@ without them and the commands recreate them.
   an earlier session never counts.
 - Never write secret values into `galadon.yaml` or git.
 - If an adapter is not implemented, say so; do not fake a deployment.
-- Keep `AGENTS.md` short. The current phase lives in the managed block.
+- Keep `AGENTS.md` short. The current phase lives in the managed block, and
+  only that block is the loop's: an uncommitted edit elsewhere in `AGENTS.md`
+  blocks `ship` like any other change.
 - Every remote write prints its target first; `teardown` refuses a remote root
   that was not created by `bootstrap`.

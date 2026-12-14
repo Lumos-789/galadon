@@ -14,6 +14,7 @@ from .util import (
     git_changed_paths,
     git_context,
     git_dirty_entries,
+    git_file_at,
     read_json,
     sha256_file,
 )
@@ -93,19 +94,41 @@ def retro_ok(root: Path, config: ProjectConfig) -> tuple[bool, str]:
         return False, f"{relative} is missing"
     if "TODO" in text:
         return False, f"{relative} still contains TODO"
-    for heading in ("## What changed", "## Next"):
-        if heading not in text:
-            return False, f"{relative} is missing {heading}"
+    for heading in ("What changed", "Next"):
+        if not re.search(rf"^## {heading}\b", text, flags=re.MULTILINE):
+            return False, f"{relative} is missing ## {heading}"
     return True, "retro is complete"
 
 
-def _loop_owned(path: str, config: ProjectConfig) -> bool:
+_MANAGED_BLOCK = re.compile(r"<!-- galadon:begin -->.*?<!-- galadon:end -->", re.DOTALL)
+
+
+def _outside_the_block(text: str) -> str:
+    return _MANAGED_BLOCK.sub("", text).rstrip()
+
+
+def _loop_owned(
+    root: Path,
+    config: ProjectConfig,
+    context: GitContext,
+    path: str,
+    before: str,
+    after: str | None,
+) -> bool:
     """Files `check`/`ship` rewrite themselves: the evidence, the release
-    record, the state directory and the phase block in `AGENTS.md`."""
-    return (
-        path in {config.paths.evidence.as_posix(), config.paths.release.as_posix(), "AGENTS.md"}
-        or path.startswith(".galadon/")
-    )
+    record, the state directory and the phase block in `AGENTS.md`. The rest
+    of `AGENTS.md` is the project's own. `AGENTS.md` is compared between
+    `before` and `after`; `after` None is the working tree."""
+    written = {config.paths.evidence.as_posix(), config.paths.release.as_posix()}
+    if path in written or path.startswith(".galadon/"):
+        return True
+    if path != "AGENTS.md":
+        return False
+    committed = git_file_at(root, context, before, path)
+    if committed is None:
+        return False
+    current = _text(root / path) if after is None else git_file_at(root, context, after, path)
+    return current is not None and _outside_the_block(committed) == _outside_the_block(current)
 
 
 def uncommitted_paths(
@@ -118,7 +141,7 @@ def uncommitted_paths(
     return sorted(
         path
         for _, path in git_dirty_entries(root, context)
-        if not _loop_owned(path, config)
+        if not _loop_owned(root, config, context, path, "HEAD", None)
     )
 
 
@@ -140,7 +163,7 @@ def _dirty_fingerprint(root: Path, config: ProjectConfig, context: GitContext) -
     return {
         path: _content_marker(root, path)
         for _, path in git_dirty_entries(root, context)
-        if not _loop_owned(path, config)
+        if not _loop_owned(root, config, context, path, "HEAD", None)
     }
 
 
@@ -182,7 +205,7 @@ def verification_stale(root: Path, config: ProjectConfig, checks: Any) -> bool:
     return any(
         recorded.get(path) != _content_marker(root, path)
         for path in changed
-        if not _loop_owned(path, config)
+        if not _loop_owned(root, config, context, path, binding["head"], context.commit)
     )
 
 
@@ -243,9 +266,8 @@ def update_agents_block(root: Path, payload: dict[str, Any]) -> None:
         f"- next: {payload['next']}\n"
         "<!-- galadon:end -->"
     )
-    pattern = re.compile(r"<!-- galadon:begin -->.*?<!-- galadon:end -->", re.DOTALL)
-    if pattern.search(text):
-        updated = pattern.sub(lambda _: block, text)
+    if _MANAGED_BLOCK.search(text):
+        updated = _MANAGED_BLOCK.sub(lambda _: block, text)
     else:
         updated = text.rstrip() + "\n\n" + block + "\n"
     if updated != text:

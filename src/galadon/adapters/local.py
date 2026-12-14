@@ -152,13 +152,7 @@ class LocalCommandAdapter:
             },
         )
 
-    def _probe(
-        self,
-        ctx: DeployContext,
-        expected: str,
-        *,
-        check_expect: bool,
-    ) -> ProbeResult:
+    def _probe(self, ctx: DeployContext, expected: str) -> ProbeResult:
         url = require_probe_url(ctx.config.deploy.probe_url)
         try:
             status, body = fetch(
@@ -194,13 +188,6 @@ class LocalCommandAdapter:
                 url=url,
                 actual=actual,
             )
-        if not check_expect:
-            return ProbeResult(
-                ok=True,
-                detail=f"HTTP {status} (text body; version not asserted)",
-                url=url,
-                actual=body or None,
-            )
         if body != expected:
             return ProbeResult(
                 ok=False,
@@ -223,7 +210,7 @@ class LocalCommandAdapter:
                 "deploy.probe_expect is required for the local adapter; "
                 "a bare HTTP 200 is not a version probe"
             )
-        return self._probe(ctx, expect, check_expect=True)
+        return self._probe(ctx, expect)
 
     def _rollback_expected(self, ctx: DeployContext, version: str) -> str:
         # A static probe_expect is a marker both releases emit, so the re-probe
@@ -271,7 +258,7 @@ class LocalCommandAdapter:
                 "ok": False,
             }
         try:
-            probe = self._probe(ctx, self._rollback_expected(ctx, version), check_expect=False)
+            probe = self._probe(ctx, self._rollback_expected(ctx, version))
         except DeployError as exc:
             raise DeployError(
                 f"rolled back to {version} at {target}, but the re-probe failed: {exc}"

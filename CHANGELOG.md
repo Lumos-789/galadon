@@ -1,5 +1,91 @@
 # Changelog
 
+## 0.3.10
+
+A review of the 0.3.9 code found ten things to fix; all of them are in here.
+Released 2026-12-14.
+
+- A local rollback only counts as one when the previous release answers what
+  `deploy.probe_expect` says. The re-probe after a rollback skipped the
+  comparison for a body that is not JSON, so any HTTP 200 passed: a service
+  still serving the wrong text was recorded as `rollback.ok: true`, that text
+  was named as the version that is live, and `ship` printed "rolled back
+  automatically". The re-probe is held to the same exact comparison as the
+  release probe. When it fails, the record says the rollback failed and why,
+  and `ship` exits non-zero.
+- An environment left empty in `deploy.envs` (`prod:` with nothing under it)
+  is an environment that overrides nothing. The validator already read it as
+  an empty mapping; the merge then crashed every command with a `TypeError`
+  traceback.
+- `galadon check` runs the gate of the phase the loop is in. With the retro
+  written and the loop `done`, it ran the build and the tests again, stamped
+  the report `verify` beside `next.phase: done`, and overwrote the check
+  record: one failing test sent a finished loop back to `verify`, and `new`
+  refused to start the next one. At `done` it checks the retro and the layout
+  contract only, and writes nothing. In `check --json`, `phase` is now the
+  loop's phase after the check — the same value as `next.phase` and as the
+  text output — instead of the name of the gate that ran.
+- A `check` before the spec is complete no longer writes a failed check record
+  and a failed evidence file. The failed spec gate was stored as a failed
+  verification, so a spec finished afterwards started at `verify` with "fix
+  the failed checks", and the evidence of the last green check in the same
+  loop was replaced by a spec message. Nothing was verified, so nothing is
+  recorded: both files keep what the last real run wrote.
+- A project's own port may import the project's other modules lazily. The
+  project root left `sys.path`, and its modules `sys.modules`, as soon as the
+  port module had run, so an import inside `__init__` or inside a method
+  raised `ModuleNotFoundError` as a bare traceback. The project stays
+  importable until the next port is loaded, which releases it first and so
+  reads every file from disk again. A port that cannot be instantiated is a
+  configuration error naming the port and the cause, like one that cannot be
+  imported.
+- `init --force` renders the profile and role that the existing `galadon.yaml`
+  names. It rendered the command-line defaults instead, so an `api` /
+  `six-ring` project asking for its missing files got the `web` profile
+  document. A `--template` or `--role` that names something the file does not
+  is refused, like a differing `--layout`, and every such refusal now says
+  the file is kept and names the flags to run again with. It used to advise
+  editing the kept file to match the request.
+- `keep_releases` is the number of newest releases kept in total, the live and
+  the previous one included; those two are never deleted, so more than the
+  limit can remain. The option table in both READMEs and the function comment
+  said "besides the live and the previous one", which neither the code nor the
+  tests ever did. The wording matches the behaviour now; the behaviour did not
+  change. On the ssh host, a directory in `releases/` that galadon did not
+  name no longer takes up a slot: the list was cut to the limit before the
+  names were filtered, so one foreign directory cost one more real release.
+- A rollback reports its outcome. `ship` decided a rollback by reading
+  `release.metadata["rollback"]`, which no documented contract described, and
+  took a missing `ok` for `true`: a `DeployPort` whose `rollback()` simply
+  returned was recorded as rolled back, `ship` announced "release (unknown)
+  is live again", and nothing said the failed release might still be live.
+  The contract is in the README now: `ok` is required and must be a boolean.
+  A rollback that raises, or that leaves no boolean `ok`, is recorded as
+  failed with the reason, printed, and `ship` exits non-zero.
+- The README said every release is named after the build's commit and `ship`
+  refuses a project that has none. That holds for the `ssh` adapter only; the
+  `local` adapter ships without a commit and names the release after the
+  artifact's digest. Both READMEs say so.
+- The retro gate is literal, like the spec gate. `## What changed` and
+  `## Next` were matched as substrings, so `### What changed` passed and a
+  loop reached `done` without a retro. They have to be `##` headings at the
+  line start.
+- Only the managed block in `AGENTS.md` is the loop's. The whole file was
+  exempt from the uncommitted-changes guard and from the check binding, so an
+  edited agent rule shipped under a commit it was not part of, and a green
+  check stayed current after the edit. `AGENTS.md` is compared with its
+  committed version outside the block now: an edit there blocks `ship` like
+  any other change, and sends the loop back to `verify`, committed or not.
+- Tests: the Python suite went from 263 to 288. Each fix has its regression:
+  a text-body rollback re-probe on the adapter and through the CLI; an empty
+  environment; `check` at `done`, before the spec is done, and with a green
+  record to keep; a lazy import from `__init__`, from a method and from a
+  role port; a port that cannot be instantiated; `init --force` on a project
+  with another profile and role, and its refusals; a foreign directory beside
+  three kept releases on the real bash; a rollback that reports nothing, on
+  the CLI and on a project's own port; a retro with smaller headings; and an
+  edit outside the managed block, uncommitted and committed.
+
 ## 0.3.9
 
 A review of the 0.3.8 code found more to fix; all of it is in here.

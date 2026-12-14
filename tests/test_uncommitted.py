@@ -96,11 +96,34 @@ class UncommittedPathsTests(unittest.TestCase):
 
     def test_the_loops_own_files_are_not_blocking(self) -> None:
         (self.project / "verify" / "evidence.md").write_text("new\n", encoding="utf-8")
-        (self.project / "AGENTS.md").write_text("# agents\n\n- phase: ship\n", encoding="utf-8")
+        agents = self.project / "AGENTS.md"
+        agents.write_text(
+            agents.read_text(encoding="utf-8")
+            + "\n<!-- galadon:begin -->\n- phase: ship\n- role: agent\n<!-- galadon:end -->\n",
+            encoding="utf-8",
+        )
         release = self.project / self.config.paths.release
         release.parent.mkdir(parents=True, exist_ok=True)
         release.write_text("{}\n", encoding="utf-8")
         self.assertEqual(uncommitted_paths(self.project, self.config), [])
+
+    def test_an_edit_outside_the_managed_block_of_agents_md_blocks_the_ship(self) -> None:
+        # The whole file was exempt, so a changed agent rule shipped under a
+        # commit it was not part of, like any other uncommitted change.
+        agents = self.project / "AGENTS.md"
+        agents.write_text(
+            agents.read_text(encoding="utf-8") + "- never deploy on a friday\n", encoding="utf-8"
+        )
+        self.assertEqual(uncommitted_paths(self.project, self.config), ["AGENTS.md"])
+
+    def test_an_agents_md_that_git_never_committed_blocks_the_ship(self) -> None:
+        git(self.project, "rm", "-q", "AGENTS.md")
+        self.commit(self.project, "drop the agent rules")
+        (self.project / "AGENTS.md").write_text(
+            "# agents\n\n<!-- galadon:begin -->\n- phase: ship\n<!-- galadon:end -->\n", encoding="utf-8"
+        )
+
+        self.assertEqual(uncommitted_paths(self.project, self.config), ["AGENTS.md"])
 
     def test_a_clean_tree_reports_nothing(self) -> None:
         self.assertEqual(uncommitted_paths(self.project, self.config), [])

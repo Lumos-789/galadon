@@ -64,7 +64,10 @@ galadon next                              # one phase, one next action
 ```
 
 `init` never overwrites: whatever the directory already has is kept and
-listed, so `--force` is safe on a project with a history.
+listed, so `--force` is safe on a project with a history. A project that
+already has a `galadon.yaml` is rendered with the layout, stack, profile and
+role that file names; a flag asking for another is refused, because the file
+is kept and the request could not be honoured.
 
 Then let the agent drive: it reads `galadon.yaml`, does the current phase, and
 runs `galadon check` until the loop reaches `learn`. With the default `none`
@@ -81,9 +84,12 @@ layout ships a filled-in spec and real checks instead (see Layouts below).
 `ship` refuses — before it builds or touches a host — while any of these holds:
 
 - the loop has already shipped: write the retro or run `galadon new`;
-- the tree has uncommitted or untracked changes (git that cannot answer — a
-  broken repository, or no runnable git while a `.git` is there — is an error,
-  not a clean tree);
+- the tree has uncommitted or untracked changes. Only what the loop writes
+  itself is exempt: the check evidence, the release record, `.galadon/` and
+  the phase block in `AGENTS.md`. The rest of `AGENTS.md` counts, so an edited
+  rule there has to be committed first. Git that cannot answer — a broken
+  repository, or no runnable git while a `.git` is there — is an error, not a
+  clean tree;
 - a criterion under `## Acceptance` in the spec is still unticked;
 - the target is a protected environment and `--yes-prod` is missing.
 
@@ -91,7 +97,16 @@ The spec gate is literal: `## Problem`, `## Acceptance` and `## Non-goals`
 have to be `##` headings at the line start, and the acceptance section has to
 hold at least one checkbox. A `### Acceptance` heading, or an acceptance
 section with no checkbox in it, fails `check` by name; both used to let an
-unticked spec ship.
+unticked spec ship. The retro gate is literal too: `## What changed` and
+`## Next` have to be `##` headings at the line start.
+
+`check` runs the gate of the phase the loop is in. Before the spec is
+complete it reports the spec and nothing else — no build, no test — and
+leaves the check record and the evidence as the last green check wrote them.
+Once the retro is written and the loop is `done`, it checks the retro and the
+layout contract only: a failing test cannot send a finished loop back to
+`verify` or block `galadon new`. In `check --json`, `phase` is the loop's
+phase after the check, the same value as `next.phase`.
 
 A green `check` is bound to the commit and the uncommitted files it ran
 against. Change the project afterwards and `next` sends you back to `verify`.
@@ -193,7 +208,8 @@ require `--yes-prod` in the same invocation.
 
 `deploy.envs` gives each environment its own target and probe, and `--env`
 picks one; `deploy.env` is the default. An environment may override any
-deploy setting except `adapter`; `options` merges key by key.
+deploy setting except `adapter`; `options` merges key by key. One left empty
+(`prod:` with nothing under it) overrides nothing.
 
 ```yaml
 deploy:
@@ -260,11 +276,13 @@ reloading). `teardown --yes` only removes a root that still carries the
 | `run_user` (default `galadon`), `manage_user` (default `true`) | the service account |
 | `environment_file` | an absolute path on the host, written into the unit as `EnvironmentFile=` |
 | `remote_migrate` | a command run on the host inside the new release, before `current` switches; a failure leaves `current` alone |
-| `keep_releases` (default `5`) | releases to keep besides the live and the previous one; `0` keeps all |
+| `keep_releases` (default `5`) | the newest releases to keep in total; the live and the previous one are never deleted, even past the limit; `0` keeps all |
 | `search_index` (default `false`) | `true` drops the `noindex` header and the `robots.txt` block |
 | `probe_ready_seconds` (default `15`) | how long the probe waits for the service to answer |
 
-`keep_releases` and `probe_ready_seconds` apply to `local` as well.
+`keep_releases` and `probe_ready_seconds` apply to `local` as well. Only
+directories galadon named itself count against `keep_releases` and only they
+are ever removed; anything else in `releases/` is left alone.
 `deploy.migrate` runs on the machine that ships; `options.remote_migrate` runs
 on the host, which is where a database migration belongs.
 
@@ -278,9 +296,10 @@ reverse proxy answers while its upstream restarts, are retried inside
 `probe_ready_seconds`. Any other HTTP status is final and still has to carry
 the build's commit.
 
-Every release is named after the build's commit, so `ship` refuses a project
-that has none before it builds anything; `--dry-run` lists it under
-`would_refuse`.
+The `ssh` adapter names every release after the build's commit, so `ship`
+refuses a project that has none before it builds anything; `--dry-run` lists
+it under `would_refuse`. The `local` adapter does not need one: without a
+commit its releases are named after the artifact's digest instead.
 
 `deploy.adapter: local` uses the same release tree under
 `deploy.options.root` (default `.galadon/deploy`):
@@ -293,10 +312,12 @@ reads its version at startup keeps answering with the old one, the probe fails
 and the release rolls back. Without `deploy.artifact` the adapter releases a
 placeholder: it writes `.galadon/artifact.json` (the project name and the build
 time) and copies that file into the release. A held lock refuses the ship; a
-failed probe restores `current` to `previous`, re-probes that release and exits
-non-zero with the live release named. Both adapters behave the same when the
-failed release was the first one: there is nothing to restore to, so `current`
-is removed (`ssh` also stops the service) and the release record says so.
+failed probe restores `current` to `previous`, re-probes that release with the
+same exact comparison and exits non-zero with the live release named. When
+that re-probe fails too, the record says the rollback failed and why. Both
+adapters behave the same when the failed release was the first one: there is
+nothing to restore to, so `current` is removed (`ssh` also stops the service)
+and the release record says so.
 
 ## Ports
 
@@ -312,8 +333,28 @@ class, Galadon instantiates it. A `DeployPort` provides `describe`, `build`,
 `migrate`, `release`, `probe`, `rollback`, `bootstrap`, `teardown` and a
 `name`; `preflight` is optional, and so is `requires_commit = True`, which
 makes `ship` refuse a project without a commit before it builds. `probe()` has
-to return a `ProbeResult`; anything else counts as a failed probe. A
-`RolePort` provides `assign(phase)`. A template root may add profiles, which
+to return a `ProbeResult`; anything else counts as a failed probe.
+`rollback(ctx, release)` reports its outcome in `release.metadata["rollback"]`:
+
+- `ok` is required and must be a boolean: `true` only once the previous
+  release is serving again.
+- `version` (or `actual`) names the release that is live again, `target`
+  where it is.
+- `first_release: true` means nothing was live before, so `current` was
+  removed instead; `superseded: true`, with `live`, means a later release had
+  already taken over and nothing was rolled back.
+- `error` says why a rollback failed.
+
+A rollback that raises, or that leaves no boolean `ok`, is recorded as a
+failed rollback: `ship` prints it and exits non-zero.
+
+A port may import the project's other modules when it is loaded, from
+`__init__`, or later from inside a method; they stay importable until the
+next port is loaded, which reads every file from disk again. A port that
+cannot be imported or instantiated is a configuration error naming
+`ports.role` or `ports.deploy` and the cause.
+
+A `RolePort` provides `assign(phase)`. A template root may add profiles, which
 `--template` then accepts. `k8s` is still a declared adapter with no
 implementation: this is how you connect one.
 
@@ -354,7 +395,8 @@ Read this before pointing it at a machine you care about.
 - The `ssh` adapter requires probes to return JSON with a `commit` field that
   matches the build; the `local` adapter requires `deploy.probe_expect` and
   compares it exactly: a JSON body must carry a `commit` field equal to that
-  value, and a non-JSON body must equal it exactly.
+  value, and a non-JSON body must equal it exactly. A rollback's re-probe of
+  the previous release is held to the same comparison.
 
 ## Design rules
 

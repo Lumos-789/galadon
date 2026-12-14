@@ -195,6 +195,42 @@ class LocalAdapterTests(unittest.TestCase):
         self.assertEqual(second.metadata["rollback"]["version"], "good123")
         self.assertEqual(second.metadata["rollback"]["actual"], "good123")
 
+    def test_rollback_recheck_compares_a_text_body_with_a_static_probe_expect(self) -> None:
+        # It used to pass on any HTTP 200 whose body was not JSON, so a service
+        # still answering the wrong text was recorded as a clean rollback.
+        self.write_config(probe_expect="v9.9.9")
+        self.ctx.config = load_config(self.project)
+        ProbeHandler.body = b"v9.9.9\n"
+        first = self.adapter.release(self.ctx, self.artifact())
+        self.ctx.commit = "bad999"
+        second = self.adapter.release(self.ctx, self.artifact())
+        ProbeHandler.body = b"broken999\n"
+
+        with self.assertRaises(DeployError) as caught:
+            self.adapter.rollback(self.ctx, second)
+
+        self.assertIn("expected 'v9.9.9', got 'broken999'", str(caught.exception))
+        self.assertFalse(second.metadata["rollback"]["ok"])
+        self.assertEqual(second.metadata["rollback"]["version"], "good123")
+        self.assertEqual(
+            (self.deploy_root / "current").resolve(),
+            Path(first.metadata["release_dir"]).resolve(),
+        )
+
+    def test_rollback_recheck_compares_a_text_body_with_the_previous_version(self) -> None:
+        self.write_config(probe_expect="{{COMMIT}}")
+        self.ctx.config = load_config(self.project)
+        self.adapter.release(self.ctx, self.artifact())
+        self.ctx.commit = "bad999"
+        second = self.adapter.release(self.ctx, self.artifact())
+        ProbeHandler.body = b"still-broken\n"
+
+        with self.assertRaises(DeployError) as caught:
+            self.adapter.rollback(self.ctx, second)
+
+        self.assertIn("expected 'good123', got 'still-broken'", str(caught.exception))
+        self.assertFalse(second.metadata["rollback"]["ok"])
+
     def test_release_refuses_while_another_deployment_holds_the_lock(self) -> None:
         lock_dir = self.deploy_root / "shared"
         lock_dir.mkdir(parents=True)
@@ -357,6 +393,21 @@ class LocalAdapterTests(unittest.TestCase):
         )
         for release in releases[:2]:
             self.assertFalse(Path(release.metadata["release_dir"]).exists())
+
+    def test_keep_counts_the_live_and_the_previous_release(self) -> None:
+        # `keep_releases` is the total, not a number besides the two links.
+        (self.deploy_root / "releases").mkdir(parents=True)
+        (self.deploy_root / "releases" / "not-ours").mkdir()
+
+        releases = self._release_series(keep=3)
+
+        names = sorted(path.name for path in (self.deploy_root / "releases").iterdir())
+        self.assertEqual(len(names), 4)
+        self.assertIn("not-ours", names)
+        self.assertEqual(
+            [release.metadata["pruned"] for release in releases],
+            [[], [], [], [Path(releases[0].metadata["release_dir"]).name]],
+        )
 
     def test_keep_releases_zero_keeps_everything(self) -> None:
         releases = self._release_series(keep=0)

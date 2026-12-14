@@ -58,7 +58,8 @@ galadon next                              # 当前阶段 + 一个下一步
 ```
 
 `init` 从不覆盖：目录里已有的文件原样保留并列出来，所以对有历史的项目用
-`--force` 也是安全的。
+`--force` 也是安全的。已有 `galadon.yaml` 的项目，按该文件写的版式、栈、profile
+与角色渲染补缺；参数要求的是别的会被拒绝——文件原样保留，这个要求无法兑现。
 
 之后交给 agent：它读 `galadon.yaml`，只做当前阶段，跑 `galadon check`，
 直到循环走到 `learn`。默认 `none` 版式下，第一道门是 spec：`init` 写入的
@@ -74,15 +75,24 @@ galadon next                              # 当前阶段 + 一个下一步
 主机**之前**，只要下面任一条成立就拒绝：
 
 - 这轮已经发布过：写 retro，或跑 `galadon new`；
-- 工作区有未提交或未跟踪的改动（git 答不上话算出错，不算干净——仓库损坏算，
-  机器上跑不起 git 而上级又有 `.git` 也算）；
+- 工作区有未提交或未跟踪的改动。只有循环自己写的东西豁免：检查证据、发布记录、
+  `.galadon/`，以及 `AGENTS.md` 里的阶段块。`AGENTS.md` 的其余部分照算，改了里面
+  的规则要先提交。git 答不上话算出错，不算干净——仓库损坏算，机器上跑不起 git
+  而上级又有 `.git` 也算；
 - spec 里 `## Acceptance` 下还有没勾的验收项；
 - 目标是受保护环境，却没带 `--yes-prod`。
 
 spec 这道门按字面判：`## Problem`、`## Acceptance`、`## Non-goals` 必须是行首的
 `##` 标题，验收段里至少要有一个复选框。写成 `### Acceptance`，或验收段里一个
 复选框都没有，`check` 都会失败并点名——这两种写法以前都能让没勾完的 spec
-发布出去。
+发布出去。retro 这道门同样按字面判：`## What changed` 与 `## Next` 必须是行首的
+`##` 标题。
+
+`check` 跑的是循环当前阶段的那道门。spec 没写完时只报 spec，别的什么都不跑——
+不 build、不 test——检查记录与证据保持上一次绿色 `check` 写下的样子。retro 写完、
+循环走到 `done` 之后，只检查 retro 与版式契约：测试挂了不会把已完成的循环打回
+`verify`，也不会挡住 `galadon new`。`check --json` 里的 `phase` 是 `check` 之后循环
+所处的阶段，与 `next.phase` 相同。
 
 一次绿色的 `check` 绑定在它当时验证的 commit 与未提交文件上。之后再改项目，
 `next` 会把你退回 `verify`；把 check 过的内容原样提交不算改动。没有 git 管理
@@ -172,6 +182,7 @@ galadon teardown --env test --yes
 
 `deploy.envs` 给每个环境一份自己的目标与探针，`--env` 选其一；`deploy.env` 是
 默认环境。环境可以覆盖除 `adapter` 以外的任意 deploy 设置；`options` 按键合并。
+留空的环境（`prod:` 下面什么都没写）什么都不覆盖。
 
 ```yaml
 deploy:
@@ -234,11 +245,12 @@ bootstrap marker 的远端目录。
 | `run_user`（默认 `galadon`）、`manage_user`（默认 `true`） | 服务账号 |
 | `environment_file` | 目标机上的绝对路径，写进 unit 的 `EnvironmentFile=` |
 | `remote_migrate` | 在目标机、新版本目录内、切换 `current` 之前执行的命令；失败则 `current` 不动 |
-| `keep_releases`（默认 `5`） | 除在线版与上一版外保留的版本数；`0` 表示全留 |
+| `keep_releases`（默认 `5`） | 一共保留的最新版本数；在线版与上一版永不删除，超出上限也留；`0` 表示全留 |
 | `search_index`（默认 `false`） | `true` 去掉 `noindex` 头和 `robots.txt` 屏蔽 |
 | `probe_ready_seconds`（默认 `15`） | 探针等服务起来的最长时间 |
 
-`keep_releases` 与 `probe_ready_seconds` 对 `local` 同样生效。`deploy.migrate`
+`keep_releases` 与 `probe_ready_seconds` 对 `local` 同样生效。只有 galadon 自己命名的
+目录计入 `keep_releases`，也只删这些；`releases/` 里的其他东西一律不动。`deploy.migrate`
 在发版的这台机器上执行；`options.remote_migrate` 在目标机上执行——数据库迁移
 属于后者。
 
@@ -249,8 +261,9 @@ bootstrap marker 的远端目录。
 `probe_ready_seconds` 内重试。其他任何 HTTP 状态都是终局，并且仍必须带上本次
 构建的 commit。
 
-每个版本都以本次构建的 commit 命名，所以项目没有 commit 时 `ship` 在构建之前
-就拒绝，`--dry-run` 会把它列进 `would_refuse`。
+`ssh` 适配器把每个版本都以本次构建的 commit 命名，所以项目没有 commit 时 `ship`
+在构建之前就拒绝，`--dry-run` 会把它列进 `would_refuse`。`local` 适配器不需要
+commit：没有时版本改用产物的摘要命名。
 
 `deploy.adapter: local` 使用同一套发布树，根目录为 `deploy.options.root`
 （默认 `.galadon/deploy`）：`releases/<时间戳>-<版本>`、原子切换 `current`、
@@ -259,8 +272,9 @@ bootstrap marker 的远端目录。
 响应 `probe_url` 的一方必须从那一刻起报出新的 commit；启动时读一次版本的服务会一直
 报旧的 commit，探针失败，这次发布就被回滚。未配置 `deploy.artifact` 时，适配器发布的是
 一个占位文件：写出 `.galadon/artifact.json`（项目名与构建时间），再把它拷进版本目录。
-锁被占用时拒绝发布；探针失败时把 `current` 恢复到 `previous` 并重新探针，然后以非零
-退出并指明当前在线的版本。两个适配器对「失败的正是首个版本」的处理一致：没有可恢复的
+锁被占用时拒绝发布；探针失败时把 `current` 恢复到 `previous`，用同样严格的比较重新
+探针，然后以非零退出并指明当前在线的版本。重新探针也失败时，发布记录写明回滚失败
+及原因。两个适配器对「失败的正是首个版本」的处理一致：没有可恢复的
 上一版，所以摘掉 `current`（`ssh` 还会停服务），并在发布记录里写明。
 
 ## 端口
@@ -276,8 +290,23 @@ ports:
 `describe`、`build`、`migrate`、`release`、`probe`、`rollback`、`bootstrap`、
 `teardown` 和 `name`；`preflight` 可选，`requires_commit = True` 也可选——声明后
 项目没有 commit 时 `ship` 在构建之前就拒绝。`probe()` 必须返回 `ProbeResult`，
-返回别的都按探针失败处理。`RolePort` 需提供 `assign(phase)`。模板根可以增加
-profile，`--template` 随之接受。`k8s` 仍只是声明、没有实现：接一个就走这条路。
+返回别的都按探针失败处理。`rollback(ctx, release)` 把结果写进
+`release.metadata["rollback"]`：
+
+- `ok` 必填且必须是布尔值：只有上一版重新在服务时才能是 `true`。
+- `version`（或 `actual`）指明重新上线的版本，`target` 是它的位置。
+- `first_release: true` 表示之前没有在线版本，所以改成摘掉 `current`；
+  `superseded: true`（连同 `live`）表示后来的发布已经接管，什么都没有回滚。
+- `error` 写明回滚为什么失败。
+
+回滚抛了异常，或没有留下布尔值 `ok`，都记为回滚失败：`ship` 打印出来并以非零退出。
+
+端口在加载时可以从项目导入其他模块，写在 `__init__` 里，或之后写在某个方法里都行；
+这些模块保持可导入，直到下一次加载端口为止——那次加载会从磁盘重读每个文件。端口
+无法导入或无法实例化，是配置错误，点名 `ports.role` 或 `ports.deploy` 及原因。
+
+`RolePort` 需提供 `assign(phase)`。模板根可以增加 profile，`--template` 随之接受。
+`k8s` 仍只是声明、没有实现：接一个就走这条路。
 
 ## 副作用
 
@@ -308,7 +337,8 @@ profile，`--template` 随之接受。`k8s` 仍只是声明、没有实现：接
   实现一个 `DeployPort`。
 - `ssh` 适配器要求探针返回带 `commit` 字段的 JSON，且与本次构建一致；`local`
   适配器要求配置 `deploy.probe_expect` 并精确比较：JSON 响应体里的 `commit`
-  字段必须与之相等，非 JSON 响应体必须与之完全相等。
+  字段必须与之相等，非 JSON 响应体必须与之完全相等。回滚后对上一版的重新探针
+  按同一标准比较。
 
 ## 设计约束
 

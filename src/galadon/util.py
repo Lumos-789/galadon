@@ -170,6 +170,25 @@ def git_commit(root: Path) -> str | None:
     return git_context(root).commit
 
 
+def git_file_at(root: Path, context: GitContext, revision: str, relative: str) -> str | None:
+    """A file's content at `revision`; None when that revision does not have
+    it as a file."""
+    spec = f"{context.prefix}{relative}"
+    listed = _git(root, "ls-tree", "-z", revision, "--", spec)
+    if listed is None or listed.returncode != 0:
+        detail = listed.stderr.strip() if listed is not None else "git is unavailable"
+        raise GitError(f"git cannot list {spec} at {revision} in {root}: {detail}")
+    # "<mode> <type> <object> TAB <path>", NUL-terminated; a path may hold tabs.
+    entry = listed.stdout.partition("\t")[0].split()
+    if len(entry) != 3 or entry[1] != "blob":
+        return None
+    blob = _git(root, "cat-file", "blob", entry[2])
+    if blob is None or blob.returncode != 0:
+        detail = blob.stderr.strip() if blob is not None else "git is unavailable"
+        raise GitError(f"git cannot read {spec} at {revision} in {root}: {detail}")
+    return blob.stdout
+
+
 def git_dirty_entries(root: Path, context: GitContext) -> list[tuple[str, str]]:
     """(status, path) for every uncommitted change and untracked file, project
     paths relative to the project root. A project nested in a larger

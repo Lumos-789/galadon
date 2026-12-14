@@ -79,6 +79,43 @@ class InitIntoAnExistingProjectTests(unittest.TestCase):
         self.assertIn("template: api", out)
         self.assertIn("role:     six-ring", out)
 
+    def test_force_renders_the_profile_and_role_the_config_names(self) -> None:
+        # The missing files were rendered from the command-line defaults, web
+        # and solo, whatever the kept `galadon.yaml` said.
+        code, out, err = run("init", "--path", str(self.project), "--force")
+
+        self.assertEqual(code, 0, out + err)
+        profile = (self.project / "docs" / "profile.md").read_text(encoding="utf-8")
+        self.assertTrue(profile.startswith("# API profile\n"), profile)
+        self.assertNotIn("# Web profile", profile)
+
+        code, out, err = run(
+            "init", "--path", str(self.project), "--force", "--template", "api", "--role", "six-ring"
+        )
+
+        self.assertEqual(code, 0, out + err)
+
+    def test_force_refuses_a_profile_or_role_the_config_does_not_name(self) -> None:
+        # It used to advise editing the kept file to match the request instead.
+        for flag, value, kept in (("--template", "web", "template api"), ("--role", "solo", "role six-ring")):
+            with self.subTest(flag=flag):
+                code, _out, err = run("init", "--path", str(self.project), "--force", flag, value)
+
+                self.assertEqual(code, 2)
+                self.assertIn(f"already has a galadon.yaml with {kept}", err)
+                self.assertIn("init keeps that file", err)
+                self.assertIn(f"run again with --{flag[2:]} {kept.split()[1]}", err)
+                self.assertNotIn("in that file", err)
+        self.assertFalse((self.project / "verify").exists(), "nothing was added")
+
+    def test_force_reports_what_the_config_names_instead_of_editing_it(self) -> None:
+        code, _out, err = run("init", "--path", str(self.project), "--force", "--layout", "webapp")
+
+        self.assertEqual(code, 2)
+        self.assertIn("init keeps that file", err)
+        self.assertIn("run again with --layout none", err)
+        self.assertNotIn("in that file", err)
+
     def test_force_reports_what_it_kept_as_json(self) -> None:
         code, out, err = run("init", "--path", str(self.project), "--force", "--json")
 
@@ -375,6 +412,24 @@ class VerificationBindingTests(unittest.TestCase):
         self.app.write_text(self.original + "# first edit\n", encoding="utf-8")
         self.assertEqual(run("check", "--path", str(self.project))[0], 0)
         self.app.write_text(self.original + "# second edit\n", encoding="utf-8")
+        self.assertEqual(self.phase_and_next()[0], "verify")
+
+    def test_an_edit_outside_the_managed_block_makes_a_green_check_stale(self) -> None:
+        # `AGENTS.md` was exempt as a whole, so a changed rule left the green
+        # check current and the loop in `ship`.
+        self.assertEqual(run("check", "--path", str(self.project))[0], 0)
+        self.assertEqual(self.phase_and_next()[0], "ship")
+        agents = self.project / "AGENTS.md"
+        agents.write_text(agents.read_text(encoding="utf-8") + "- a rule nobody checked\n", encoding="utf-8")
+
+        self.assertEqual(self.phase_and_next()[0], "verify")
+
+    def test_a_committed_edit_outside_the_managed_block_makes_a_green_check_stale(self) -> None:
+        self.assertEqual(run("check", "--path", str(self.project))[0], 0)
+        agents = self.project / "AGENTS.md"
+        agents.write_text(agents.read_text(encoding="utf-8") + "- a rule nobody checked\n", encoding="utf-8")
+        commit_all(self.project, "a new rule")
+
         self.assertEqual(self.phase_and_next()[0], "verify")
 
     def test_deleting_a_checked_file_is_detected(self) -> None:

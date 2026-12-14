@@ -210,6 +210,22 @@ class FinalizeTests(unittest.TestCase):
         self.assertEqual(self.host.target("current"), self.second)
         self.assertEqual(self.host.target("previous"), self.first)
 
+    def test_a_directory_that_is_not_a_release_does_not_cost_a_slot(self) -> None:
+        # `releases/` was cut to the limit before the names were filtered, so a
+        # directory galadon did not name pushed one more real release out.
+        older = [self.host.release(f"20261126-0{n}0000-old{n}000") for n in range(3)]
+        (self.host.root / "releases" / "not-ours").mkdir()
+        self.host.link("current", self.first)
+
+        proc = self.finalize(self.second, keep=3)
+
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(
+            self.host.releases(),
+            sorted(["20261126-100000-aaa1111", "20261126-100100-bbb2222", older[-1].name, "not-ours"]),
+        )
+        self.assertEqual(self.fields(proc)["GALADON_PRUNED"].split(), [older[1].name, older[0].name])
+
     def test_pruning_never_removes_the_live_or_the_previous_release(self) -> None:
         self.host.link("current", self.first)
 

@@ -117,8 +117,9 @@ def retain_previous(layout: ReleaseLayout) -> Path | None:
 
 
 def keep_releases(options: dict) -> int:
-    """How many releases to keep besides the ones `current` and `previous`
-    point at. 0 keeps everything; the default keeps the disk from filling."""
+    """How many releases to keep in total, the live and the previous one
+    included: they are never deleted, so they can push the count past `keep`.
+    0 keeps everything; the default keeps the disk from filling."""
     return int(options.get("keep_releases", DEFAULT_KEEP_RELEASES))
 
 
@@ -210,19 +211,15 @@ def shell_switch_current(target: str, suffix: str) -> str:
 
 def shell_prune_releases() -> str:
     """The shell twin of `prune_releases`, for the host the ssh adapter
-    releases onto. Only galadon-named directories are ever removed, a failed
-    removal is reported and otherwise ignored: by now the release is live and
-    nothing here may fail the ship."""
+    releases onto. Only galadon-named directories are ever removed — and only
+    they count against the limit — a failed removal is reported and otherwise
+    ignored: by now the release is live and nothing here may fail the ship."""
     return """if [ "$keep_releases" -gt 0 ]; then
   cur=""; prev=""
   if [ -L "$root/current" ]; then cur=$(readlink -f "$root/current"); fi
   if [ -L "$root/previous" ]; then prev=$(readlink -f "$root/previous"); fi
   pruned=""
-  for name in $(ls -1 "$root/releases" | sort -r | tail -n +"$((keep_releases + 1))"); do
-    case "$name" in
-      [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]-*) ;;
-      *) continue ;;
-    esac
+  for name in $(ls -1 "$root/releases" | grep -E '^[0-9]{8}-[0-9]{6}-' | sort -r | tail -n +"$((keep_releases + 1))"); do
     dir="$root/releases/$name"
     [ -d "$dir" ] || continue
     [ "$dir" = "$cur" ] && continue

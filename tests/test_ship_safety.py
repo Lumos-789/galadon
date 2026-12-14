@@ -296,6 +296,58 @@ class ShipWithAFakeAdapterTests(unittest.TestCase):
         self.assertEqual(released["probe"]["detail"], "TypeError: probe() returned NoneType, not a ProbeResult")
         self.assertTrue(released["rollback"]["ok"])
 
+    def test_a_rollback_that_reports_no_outcome_is_recorded_as_failed(self) -> None:
+        # A DeployPort whose rollback() returned without writing
+        # `release.metadata['rollback']` read as a clean one: the record said
+        # `ok: true` and `ship` announced an unknown release as live again.
+        class SilentRollbackAdapter(FakeShipAdapter):
+            def rollback(self, ctx, release: Release) -> None:
+                self.rollback_calls += 1
+
+        adapter = SilentRollbackAdapter()
+        from unittest import mock
+
+        with mock.patch("galadon.cli.adapter_for", return_value=adapter):
+            code, _out, err = run("ship", "--path", str(self.project), "--env", "test")
+
+        self.assertEqual(code, 1)
+        self.assertIn("probe failed; rollback failed", err)
+        self.assertIn("release.metadata['rollback']", err)
+        self.assertNotIn("is live again", err)
+        self.assertEqual(adapter.rollback_calls, 1)
+        released = record(self.project)
+        self.assertEqual(
+            released["rollback"],
+            {
+                "attempted": True,
+                "ok": False,
+                "superseded": False,
+                "version": None,
+                "error": released["rollback"]["error"],
+                "probe": None,
+            },
+        )
+        self.assertIn("release.metadata['rollback']", released["rollback"]["error"])
+
+    def test_a_rollback_whose_ok_is_not_a_boolean_is_recorded_as_failed(self) -> None:
+        class StringlyRollbackAdapter(FakeShipAdapter):
+            def rollback(self, ctx, release: Release) -> None:
+                self.rollback_calls += 1
+                release.metadata["rollback"] = {"ok": "yes", "version": "good123"}
+
+        from unittest import mock
+
+        with mock.patch("galadon.cli.adapter_for", return_value=StringlyRollbackAdapter()):
+            code, _out, err = run("ship", "--path", str(self.project), "--env", "test")
+
+        self.assertEqual(code, 1)
+        self.assertIn("probe failed; rollback failed", err)
+        self.assertNotIn("is live again", err)
+        released = record(self.project)
+        self.assertFalse(released["rollback"]["ok"])
+        self.assertEqual(released["rollback"]["version"], "good123")
+        self.assertIn("release.metadata['rollback']", released["rollback"]["error"])
+
 
 class LocalShipSafetyTests(unittest.TestCase):
     """The real local adapter, no mocks: what `ship` does to a project."""
