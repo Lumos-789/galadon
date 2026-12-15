@@ -2,7 +2,6 @@
 
 ## 0.3.10
 
-A review of the 0.3.9 code found ten things to fix; all of them are in here.
 Released 2026-12-14.
 
 - A local rollback only counts as one when the previous release answers what
@@ -26,11 +25,8 @@ Released 2026-12-14.
   loop's phase after the check — the same value as `next.phase` and as the
   text output — instead of the name of the gate that ran.
 - A `check` before the spec is complete no longer writes a failed check record
-  and a failed evidence file. The failed spec gate was stored as a failed
-  verification, so a spec finished afterwards started at `verify` with "fix
-  the failed checks", and the evidence of the last green check in the same
-  loop was replaced by a spec message. Nothing was verified, so nothing is
-  recorded: both files keep what the last real run wrote.
+  and a failed evidence file. Nothing was verified, so nothing is recorded:
+  both files keep what the last real run wrote.
 - A project's own port may import the project's other modules lazily. The
   project root left `sys.path`, and its modules `sys.modules`, as soon as the
   port module had run, so an import inside `__init__` or inside a method
@@ -43,27 +39,21 @@ Released 2026-12-14.
   names. It rendered the command-line defaults instead, so an `api` /
   `six-ring` project asking for its missing files got the `web` profile
   document. A `--template` or `--role` that names something the file does not
-  is refused, like a differing `--layout`, and every such refusal now says
-  the file is kept and names the flags to run again with. It used to advise
-  editing the kept file to match the request.
+  is refused, like a differing `--layout`, and every such refusal says the
+  file is kept and names the flags to run again with.
 - `keep_releases` is the number of newest releases kept in total, the live and
   the previous one included; those two are never deleted, so more than the
   limit can remain. The option table in both READMEs and the function comment
-  said "besides the live and the previous one", which neither the code nor the
-  tests ever did. The wording matches the behaviour now; the behaviour did not
-  change. On the ssh host, a directory in `releases/` that galadon did not
-  name no longer takes up a slot: the list was cut to the limit before the
-  names were filtered, so one foreign directory cost one more real release.
+  said "besides the live and the previous one". On the ssh host, a directory
+  in `releases/` that galadon did not name no longer takes up a slot: the list
+  was cut to the limit before the names were filtered.
 - A rollback reports its outcome. `ship` decided a rollback by reading
   `release.metadata["rollback"]`, which no documented contract described, and
-  took a missing `ok` for `true`: a `DeployPort` whose `rollback()` simply
-  returned was recorded as rolled back, `ship` announced "release (unknown)
-  is live again", and nothing said the failed release might still be live.
-  The contract is in the README now: `ok` is required and must be a boolean.
-  A rollback that raises, or that leaves no boolean `ok`, is recorded as
-  failed with the reason, printed, and `ship` exits non-zero. One that reports
-  `ok: false` with no `error` gets a message naming the missing reason, so
-  the failure is never printed as nothing at all.
+  took a missing `ok` for `true`. The contract is in the README now: `ok` is
+  required and must be a boolean. A rollback that raises, or that leaves no
+  boolean `ok`, is recorded as failed with the reason, printed, and `ship`
+  exits non-zero. One that reports `ok: false` with no `error` gets a message
+  naming the missing reason.
 - The README said every release is named after the build's commit and `ship`
   refuses a project that has none. That holds for the `ssh` adapter only; the
   `local` adapter ships without a commit and names the release after the
@@ -80,37 +70,18 @@ Released 2026-12-14.
   any other change, and sends the loop back to `verify`, committed or not.
   This also holds for a project that is a subdirectory of a larger
   repository: the committed copy is read with a pathspec anchored at the
-  repository top, so the loop's own phase block stays exempt there too.
-- Tests: the Python suite went from 263 to 291. Each fix has its regression:
-  a text-body rollback re-probe on the adapter and through the CLI; an empty
-  environment; `check` at `done`, before the spec is done, and with a green
-  record to keep; a lazy import from `__init__`, from a method and from a
-  role port; a port that cannot be instantiated; `init --force` on a project
-  with another profile and role, and its refusals; a foreign directory beside
-  three kept releases on the real bash; a rollback that reports nothing, one
-  that reports `ok: false` without a reason, on the CLI and on a project's
-  own port; a retro with smaller headings; and an edit outside the managed
-  block, uncommitted and committed, in a project at the repository root and
-  in a subproject of a larger repository.
+  repository top.
 
 ## 0.3.9
 
-A review of the 0.3.8 code found more to fix; all of it is in here.
-
-- `npm test` passes on a clean checkout. It could not: the packaging test
-  modelled the `files` entries with a bare directory walk, so it counted the
-  bytecode that importing `galadon` — the line above it in the same file —
-  writes under `src/`, and its "no bytecode ships" assertion was false in
-  every normal interpreter. Neither release channel ships bytecode (`npm
-  pack` deletes it in `prepack`, the ZCode payload tool skips it), so the
-  model does not count it either. The npm check no longer packs the live
-  tree: it stages the package in a temporary directory with two bytecode
-  decoys planted and packs that, so removing `prepack` fails a test instead
-  of silently shipping bytecode.
+- `npm test` passes on a clean checkout. The packaging test counted the
+  bytecode that importing `galadon` writes under `src/`, and its "no bytecode
+  ships" assertion was false in every normal interpreter. The test now stages
+  the package in a temporary directory and packs that.
 - Every `ssh` ship crashed in `release`. The adapter's default clock used
   `timezone`, whose import 0.3.8 dropped, and `adapter_for` builds the
-  adapter with that clock; the tests inject one, so they stayed green. The
-  build and the migrate had already run, and no release record was written.
+  adapter with that clock. The build and the migrate had already run, and no
+  release record was written.
 - A rollback no longer undoes a later release. `release` gives up the deploy
   lock before the probe runs, so a second ship could switch `current` in the
   meantime; the first ship's rollback then switched `current` back to its own
@@ -126,10 +97,9 @@ A review of the 0.3.8 code found more to fix; all of it is in here.
   substrings, so `### Acceptance` passed for `## Acceptance` while the
   unchecked count, anchored at the line start, saw no section at all; and
   "at least one checkbox" looked anywhere in the spec, so an acceptance
-  section without a checkbox passed on one listed under Non-goals. Both
-  shipped. The three headings must be `##` headings at the line start and the
-  acceptance section must hold at least one checkbox; `check` names what is
-  missing.
+  section without a checkbox passed on one listed under Non-goals. The three
+  headings must be `##` headings at the line start and the acceptance section
+  must hold at least one checkbox; `check` names what is missing.
 - The `ssh` adapter needs a commit and says so before the build. The check
   sat inside `release`, after the build and the migrate had run, and
   `--dry-run` did not mention it. `ship` now refuses such a project up front
@@ -153,13 +123,11 @@ A review of the 0.3.8 code found more to fix; all of it is in here.
   whole process group down. The exit code is still 124.
 - A pip-installed CLI no longer renders a stale `.pyc` into every `plugin`
   project. pip compiles the templates when it installs the package, and the
-  renderer copied everything under a template directory, so each new project
-  started with a `__pycache__` it never asked for.
+  renderer copied everything under a template directory.
 - Python 3.9 gets one line instead of a traceback. The adapters evaluate
   `str | None` while they are imported, so every command died in a
-  `TypeError`; `bin/galadon` runs whatever `python3` comes first on `PATH`,
-  and the `python3` macOS ships is 3.9. The entry point checks the version
-  first, names the interpreter and its version, and exits with 69.
+  `TypeError`; the entry point checks the version first, names the interpreter
+  and its version, and exits with 69.
 - The `ssh` adapter's drift hint names its command again. The hint sat in
   double quotes, so bash ran `galadon bootstrap --env <env>` as a command
   substitution: two syntax errors, and "run  to converge the unit" without
@@ -177,7 +145,7 @@ A review of the 0.3.8 code found more to fix; all of it is in here.
 - The READMEs match the CLI again:
   - The multi-environment example was missing `user`, which the `ssh` adapter
     requires, so a reader who copied it was refused by every command. Both
-    READMEs show it, and a test loads every `deploy:` block they show.
+    READMEs show it.
   - A new Upgrading section covers the `tools:` block that 0.2.0 to 0.3.0
     wrote into `galadon.yaml`. Since 0.3.1 the loader rejects it as an
     unknown top-level key, so every command in such a project failed after
@@ -190,32 +158,20 @@ A review of the 0.3.8 code found more to fix; all of it is in here.
     starts nothing and probes at once, and that a project without
     `deploy.artifact` ships a placeholder file. The remote section says that
     a rollback puts the previous code back and never undoes a migration.
-- Tests: `run_shell` had no direct tests; it has them for output that is not
-  UTF-8, a timeout, the exit code and an interrupt. The rollback that a later
-  release superseded is covered on the local adapter, on the bash the `ssh`
-  adapter sends, and through the CLI. The README examples, the bundled
-  example's full sequence, the drift hint (the preflight script runs for real
-  now), the version gate, the single error prefix and the template bytecode
-  each have a test.
 
 ## 0.3.8
 
-A full review of 0.3.7 found sixteen things to fix; all of them are in here.
-
 - `init` only ever adds files. `--force` used to overwrite whatever the
   directory already had — README, `AGENTS.md`, `.gitignore`, the spec and
-  `galadon.yaml` — while its help text and the error that suggested it both
-  said "add Galadon files". Adding Galadon to a project with a history now
-  keeps every existing file and lists them; the managed block is still
-  appended to `AGENTS.md`. Re-running `init` on a project whose
-  `galadon.yaml` names another layout or stack is refused, because the file
-  is kept and the request could not be honoured.
+  `galadon.yaml`. Adding Galadon to a project with a history now keeps every
+  existing file and lists them; the managed block is still appended to
+  `AGENTS.md`. Re-running `init` on a project whose `galadon.yaml` names
+  another layout or stack is refused.
 - A fresh clone of a scaffolded project passes `galadon check` again. The
   layout contract asked for six `.agents/` slots that the scaffold's own
-  `.gitignore` keeps out of git, so every clone — a colleague, CI, a new
-  machine — failed with "missing: .agents/plans/; …". The slots are local
-  runtime state by design, so `next`, `check` and `ship` now recreate the ones
-  that are missing and say so on stderr.
+  `.gitignore` keeps out of git. The slots are local runtime state by design,
+  so `next`, `check` and `ship` now recreate the ones that are missing and
+  say so on stderr.
 - `pip install` delivers a working CLI. The wheel carried only the Python
   modules, so `galadon init` from a pip or pipx install failed with "missing
   template base". The templates live inside the package now
@@ -232,147 +188,105 @@ A full review of 0.3.7 found sixteen things to fix; all of them are in here.
 - A key left empty in `galadon.yaml` (`probe_url:` with nothing after it) was
   read as the string `None` and requested as a URL once the release was
   already switched. Empty means not configured everywhere, and the probe
-  settings are checked before anything is built: the local adapter's missing
-  `probe_expect`, which used to be discovered by the probe after the switch,
-  is refused up front too.
+  settings are checked before anything is built.
 - The readiness window also waits out a reverse proxy. It retried a refused
   connection but took any HTTP answer as final, while the `ssh` adapter puts
   every service behind Caddy — which answers 502/503/504 until the restarted
-  upstream listens. A service with a slow start failed its probe and rolled
-  back every time. Those three statuses are now "not ready yet" inside the
+  upstream listens. Those three statuses are now "not ready yet" inside the
   window; anything else is still final. The window is
-  `deploy.options.probe_ready_seconds` (default 15). The probe also closes
-  the responses it rejects instead of leaving them to the garbage collector.
-- A failed first release left the failed release live. With no `previous`,
-  rollback stopped at "no previous release link" and `current` stayed on the
-  release that had just failed. Nothing was live before a first release, so
-  that is what gets restored: `current` is removed, the `ssh` adapter also
-  stops the service, and the record and the message say so.
-- `ship --dry-run` is a preview. It ran the whole test suite, rewrote the
-  evidence and the check record, and moved the phase. It now runs nothing,
-  writes nothing, and prints the plan together with every reason a real ship
-  would refuse.
+  `deploy.options.probe_ready_seconds` (default 15).
+- A failed first release left the failed release live. Nothing was live
+  before a first release, so that is what gets restored: `current` is
+  removed, the `ssh` adapter also stops the service, and the record and the
+  message say so.
+- `ship --dry-run` is a preview. It no longer runs the test suite, rewrites
+  the evidence and check record, or moves the phase; it prints the plan
+  together with every reason a real ship would refuse.
 - `galadon next` no longer trusts a stale green check. The check record is
   bound to the commit and the uncommitted files it ran against; change the
-  project afterwards and `next` returns to `verify`. Committing exactly what
-  was checked is not a change, so "check, then commit" does not send the agent
-  back. `verify/evidence.md` names the commit that was checked.
-- `ship` refuses an unverified spec. A scaffold's placeholder spec ships with
-  every box unticked, and one green check on its hello-world test carried it
-  all the way to a release. Every criterion under `## Acceptance` has to be
-  ticked before `ship` runs; `next` in the `ship` phase says how many are open.
-- A failing `check` shows why. It printed only stdout, so a unittest failure
-  read as an empty `[1] test:` line and the reason sat in the evidence file.
-  The stderr of a failed command is printed with it.
+  project afterwards and `next` returns to `verify`. `verify/evidence.md`
+  names the commit that was checked.
+- `ship` refuses an unverified spec. Every criterion under `## Acceptance`
+  has to be ticked before `ship` runs; `next` in the `ship` phase says how
+  many are open.
+- A failing `check` shows why. The stderr of a failed command is printed
+  with it.
 - git that cannot answer is an error, not a clean tree. A corrupt repository
-  read as "no git here" and switched the uncommitted-changes guard off. A
-  project inside another repository it is not tracked by no longer stamps
+  used to read as "no git here" and switch the uncommitted-changes guard off.
+  A project inside another repository it is not tracked by no longer stamps
   that repository's commit on its releases: it ships with none and says so.
-  A project that is a subdirectory of a larger repository is versioned by it
-  and judges only its own directory.
 - `checks.timeout` must be a positive whole number. `abc` raised a traceback,
   `-5` made every check "time out after -5s", and `0` silently meant 300. A
-  truncated check or release record names the file and the way out instead of
-  a traceback, and records are written in one step so a crash cannot truncate
-  them.
+  truncated check or release record names the file and the way out, and
+  records are written in one step.
 - `--env` selects a real target. It only relabelled the release, so
   `ship --env prod` went to the `test` host and was recorded as `prod`.
   `deploy.envs` now gives each environment its own target, options and probe,
   and naming an environment that is not defined is an error. An environment is
-  protected when its name starts with `prod` or it sets `protected: true`;
-  the guard used to know only the literal `prod`.
+  protected when its name starts with `prod` or it sets `protected: true`.
 - The `ssh` adapter gained what a real deploy needs: `options.remote_migrate`
-  runs on the host inside the new release before `current` switches (a
-  failure leaves `current` alone), `options.environment_file` becomes
-  `EnvironmentFile=` in the unit, and `options.keep_releases` (default 5, `0`
-  keeps all) prunes the oldest releases after a successful switch, never the
-  live or the previous one. Releases used to accumulate forever.
+  runs on the host inside the new release before `current` switches,
+  `options.environment_file` becomes `EnvironmentFile=` in the unit, and
+  `options.keep_releases` (default 5, `0` keeps all) prunes the oldest
+  releases after a successful switch, never the live or the previous one.
 - `bootstrap` keeps every managed site out of search engines — `noindex` and a
   `robots.txt` that disallows all — and never said so. It is documented now,
   and `options.search_index: true` turns it off.
 - The ports are replaceable. `ports.role`, `ports.template` and `ports.deploy`
   point at code or templates inside the project; the loader instantiates a
-  class, checks the port against its contract and names what is missing. The
-  README had promised this since 0.1.0 while every port was a hard-coded
-  branch. A template root may add profiles, so `--template` is no longer
-  limited to `web`, `api` and `static`.
+  class, checks the port against its contract and names what is missing. A
+  template root may add profiles, so `--template` is no longer limited to
+  `web`, `api` and `static`.
 - The six-ring preset has its `fix` ring: verify is `test`, `fix`, `check`.
-- Smaller: `.galadon/state.json` was written by every command and read by
-  none, so it is gone; `next` leaves `AGENTS.md` alone when nothing changed;
-  `schema/galadon.schema.json` was shipped, never used and already out of step
-  with the loader, so the loader is the only description of the configuration;
-  the `ssh` adapter's remote scripts moved to their own module; a bad
-  `--template` no longer leaves an empty directory behind.
-- Found while cutting this release. The marketplace zip carries every file as
-  `0644`, templates included, and rendering copied that mode — so a scaffold
-  made from a zip-installed plugin had `bin/<project>`, `scripts/dev.sh` and
-  `scripts/quality-check.sh` that refused to run, while `check` stayed green
-  because nothing executes them. The wrappers are executable by where they
-  land now, whatever mode the template arrived with. And the move of the
-  templates into the package made two `package.json` `files` entries overlap
-  (the `*.py` glob also matched template sources), which the ZCode payload
-  tool refuses; the package directory is listed once instead.
-- Tests: the bash the `ssh` adapter sends to a host is now executed in the
-  suite against a real release tree, with `systemctl`, `flock` and `chown`
-  replaced by logging shims. It had only ever been read as text.
+- Smaller: `.galadon/state.json` is gone; `next` leaves `AGENTS.md` alone when
+  nothing changed; the shipped `schema/galadon.schema.json` is gone (the loader
+  is the only description of the configuration); a bad `--template` no longer
+  leaves an empty directory behind.
+- The marketplace zip carries every file as `0644`, templates included, and
+  rendering copied that mode — so a scaffold made from a zip-installed plugin
+  had `bin/<project>`, `scripts/dev.sh` and `scripts/quality-check.sh` that
+  refused to run. The wrappers are executable by where they land now,
+  whatever mode the template arrived with. Two overlapping `package.json`
+  `files` entries are gone.
 
 ## 0.3.7
 
-- Version sources realigned: `galadon.__version__` and `pyproject.toml` were
-  still on 0.3.5 after the 0.3.6 icon round bumped only the manifests and
-  `package.json`. Every version source now states 0.3.7, and a new version
-  consistency test fails the suite when any of them drifts again.
 - The ssh adapter's release step ignored `DeployContext.commit` and re-read
   git itself, so a commit pinned on the context by the caller could disagree
   with the release name and the probe expectation. It now prefers
   `ctx.commit` and only falls back to the commit provider — the same
   precedence the local adapter uses.
 - The byte-identical `deploy/README.md` shipped twice (service and webapp
-  layouts); it moved to the `_shared` layout layer, so a fix can no longer
-  land in one copy and leave the other stale. Plugin scaffolds now render the
-  same layout-level deploy README through that shared layer.
-- Dropped a dead `description=__doc__` argument from the argument parser:
-  `cli.py` has no module docstring, so the description was always `None`.
+  layouts); it moved to the `_shared` layout layer.
+- Version consistency is checked across all sources.
 
 ## 0.3.6
 
 - New icon: 1-bit monochrome pixel robot pushing a glowing block around a
-  five-segment track. Part of the shared pixel family across the six plugins;
-  no code changes.
+  five-segment track. No code changes.
 
 ## 0.3.5
 
 - The ship dirty-tree guard now counts untracked files. `git status
   --porcelain --untracked-files=no` let a brand-new file ride along silently:
   the guard exists because the build copies the whole workspace, and `cp -r`
-  treats an untracked file exactly like an uncommitted edit, so an untracked
-  source file shipped under a commit it was never part of. The status call now
-  uses `--untracked-files=all`; the loop's own exemptions (evidence, release
-  record, `AGENTS.md`, `.galadon/`) already cover what `check`/`ship` generate
-  and the scaffold `.gitignore` keeps `out/`/`dist/` out of the report.
+  treats an untracked file exactly like an uncommitted edit. The status call
+  now uses `--untracked-files=all`.
 - With a static `deploy.probe_expect`, the local adapter reported a successful
   rollback as failed. The rollback re-probe asserted `body.commit == version`,
   an invariant that only holds for the `{{COMMIT}}` template; a static expect
-  pins a marker both releases emit, so after switching back, the probe answered
-  the marker while the check demanded the previous release's version. The
-  re-probe now asserts the static expect when one is configured (the same thing
-  the release gate asserts) and the version only for `{{COMMIT}}`. To keep the
-  template visible at rollback time, `ship` no longer rewrites
-  `config.deploy.probe_expect` in place — it only fails early when the
-  placeholder cannot render; each adapter renders against its own release
-  commit.
+  pins a marker both releases emit. The re-probe now asserts the static expect
+  when one is configured (the same thing the release gate asserts) and the
+  version only for `{{COMMIT}}`. To keep the template visible at rollback
+  time, `ship` no longer rewrites `config.deploy.probe_expect` in place; each
+  adapter renders against its own release commit.
 - The ssh preflight no longer drops the systemd unit drift check silently when
-  the bootstrap options are incomplete. Previously the whole drift block was
-  left out of the script without a word; preflight now records (and `ship`
+  the bootstrap options are incomplete. Preflight now records (and `ship`
   prints) a note: `skipping unit drift check: unit template incomplete
-  (missing bootstrap keys: …)` naming the absent keys, so the degradation is
-  visible instead of implied.
+  (missing bootstrap keys: …)` naming the absent keys.
 - `init --list-layouts` no longer claims every stack's build command ends in
   `&& <layout shell checks>`. Only the plugin layout appends a shell check
-  (`bash -n bin/<project>`); webapp and service builds have no tail, so the
-  listing showed a suffix the generated `galadon.yaml` never contains. The
-  stack lines now match the generated commands for shell-check-free layouts,
-  and the plugin's exact append is stated on its own line.
+  (`bash -n bin/<project>`); the listing now matches the generated commands.
 
 ## 0.3.4
 
@@ -382,46 +296,34 @@ A full review of 0.3.7 found sixteen things to fix; all of them are in here.
   names a knowledge hub outside the repo generically. The base `deploy/README`
   told readers to implement `DeployPort` to connect SSH, but the `ssh` adapter
   is built in (`deploy.adapter: ssh` in `galadon.yaml`); only Kubernetes still
-  needs a new adapter. READMEs, config notes, the plugin `AGENTS.md` and the
-  service spec acceptance item now say `scripts/dev.sh` is added by the
-  python/node stack layer, so a `--stack none` project no longer lists a
-  first command whose file was never generated.
+  needs a new adapter. READMEs, config notes and the plugin `AGENTS.md` now say
+  `scripts/dev.sh` is added by the python/node stack layer.
 - The shipped schema's `required` matches the loader: only `project` and
   `template` are mandatory, and `deploy` no longer marks `adapter`/`env`.
-  `load_config` defaults `role` to `solo` and fills `deploy`/`checks` when the
-  blocks are absent, so the old list made the schema reject `galadon.yaml`
-  files the tool itself accepts.
 - `.npmignore` is removed: `files` in `package.json` is an allowlist that
-  overrides it, so no line in it could affect the tarball; the bytecode defence
-  is the `prepack` script.
-- `RolePolicy.assign(phase)` drops its unused `task` argument (no
-  implementation read it and the only caller passed an empty string), and
-  `extract_commit` reads the single `commit` field directly instead of looping
-  over a one-element tuple.
-- The bundled example's health test no longer writes a `commit.txt` into a
-  temporary directory that nothing reads.
+  overrides it; the bytecode defence is the `prepack` script.
+- `RolePolicy.assign(phase)` drops its unused `task` argument, and
+  `extract_commit` reads the single `commit` field directly.
+- The bundled example's health test no longer writes a `commit.txt` that
+  nothing reads.
 
 ## 0.3.3
 
 - The deploy probe now waits for a service that was just restarted.
   `systemctl restart` returns once the process is spawned, not once it is
   listening: measured on a real host, the port refused connections for ~150 ms
-  afterwards. The probe fired immediately and failed, so every shipment of a
-  real project failed its probe and rolled back (2 out of 2 on the host used for
-  the relay dogfood). Connection-level failures are now retried inside a bounded
-  readiness window (15s); an HTTP answer is final and immediately subject to the
-  commit check, and a target that never answers still fails loudly, naming the
-  attempt count and the budget. The same zero tolerance made a rollback that had
-  actually restored service report itself as failed, because the post-rollback
-  re-check used the same probe.
+  afterwards. Connection-level failures are now retried inside a bounded
+  readiness window (15s); an HTTP answer is final and immediately subject to
+  the commit check, and a target that never answers still fails loudly, naming
+  the attempt count and the budget. The same zero tolerance made a rollback
+  that had actually restored service report itself as failed.
 - The probe fetch moved into `adapters/probe.py`, so the `local` and `ssh`
-  adapters share one readiness policy instead of carrying a copy each.
+  adapters share one readiness policy.
 - `bootstrap` refuses a `remote_root` it does not own. It used to `install -d`
   whatever path it was given and write its ownership marker into it, so a
   directory with someone else's data became a galadon root; `teardown` then
-  deleted it, because the marker it checks was planted by that same bootstrap.
-  It now refuses a non-empty unmarked directory, and a root that carries another
-  slot's marker, before touching the user, the unit or Caddy.
+  deleted it. It now refuses a non-empty unmarked directory, and a root that
+  carries another slot's marker, before touching the user, the unit or Caddy.
 - `teardown` no longer fails when the run user is shared. `userdel` on the
   default `galadon` user fails while any other slot runs as it — which is the
   normal state on a host with two deployments — and the teardown aborted
@@ -430,25 +332,18 @@ A full review of 0.3.7 found sixteen things to fix; all of them are in here.
   removed for any other reason.
 - `ship` refuses to publish a dirty working tree. The commit stamped on the
   release comes from `HEAD`, but the build copies the working tree, so
-  uncommitted changes shipped under a commit they are not part of and a later
-  rollback would restore a version that never existed. The loop's own files
-  (evidence, the release record, `.galadon/`, the phase block in `AGENTS.md`)
-  are exempt.
+  uncommitted changes shipped under a commit they are not part of. The loop's
+  own files (evidence, the release record, `.galadon/`, the phase block in
+  `AGENTS.md`) are exempt.
 - `ship --dry-run` no longer demands `--yes-prod`. Previewing a production
-  release required the flag that authorises one; the plan now prints
-  `requires: --yes-prod` instead, and the guard still applies to a real run.
+  release prints `requires: --yes-prod` instead, and the guard still applies
+  to a real run.
 
 ## 0.3.2
 
-- `pytest` no longer walks into `examples/`. Running it from the repo root used
-  to collect `examples/minimal/tests/test_health.py`, import the example's
-  `server.py`, and leave `__pycache__` inside the directory that ships in the
-  npm tarball. `files` is an allowlist and overrides `.npmignore`, so those
-  bytecode files ride into the package and turn the "npm tarball excludes
-  Python bytecode" test red for anyone who ran pytest before `node --test`.
-  `npm test` was unaffected because unittest discovery already stays in
-  `tests/`, which is why the failure surfaced only on the pytest path. The
-  example is still covered: it is exercised from a scratch copy.
+- `pytest` no longer walks into `examples/` and leaves `__pycache__` inside the
+  directory that ships in the npm tarball. The example is still exercised from
+  a scratch copy.
 - `prepack` deletes `__pycache__` and `*.pyc` before packing, so the tarball is
   bytecode-free regardless of what ran in the tree beforehand.
 
@@ -462,13 +357,6 @@ A full review of 0.3.7 found sixteen things to fix; all of them are in here.
 - The documented `check` behaviour with the default `none` layout now matches
   the code: the first failure is the spec gate ("spec/spec.md still contains
   TODO"), and "no checks configured" only appears once the spec is complete.
-  `README.md`, `README_CN.md` and `galadon init --list-layouts` had the checks
-  failure first.
-- Tests: a standing matrix covers all 36 layout × stack × template
-  combinations, asserting each one is either green on a fresh scaffold or fails
-  loudly with the reason it is expected to produce. `examples/minimal` — shipped
-  in the npm tarball and previously covered by nothing — must pass `galadon
-  check` from a scratch copy.
 
 ## 0.3.0
 
@@ -502,17 +390,10 @@ A full review of 0.3.7 found sixteen things to fix; all of them are in here.
   read by the loop instead of hardcoded constants. Defaults are the 0.2.x
   paths; layouts put `retro` under `wiki/progress/`.
 - Layout templates are organised as `templates/layouts/<layout>/{common,python,node}`,
-  with the spec truth layer stored once in `templates/layouts/_shared/` and
-  rendered before each layout's `common/` layer. `.agents/` is stored as
-  `__agents__/` because that directory is gitignored in this repository, and the
-  renderer maps it back, substituting placeholders in paths as well as content.
-- `webapp` and `service` shipped two byte-identical copies of the app skeleton
-  (`server/app.py`, `src/<pkg>/`, `tests/`, `scripts/dev.sh`, for both stacks —
-  10 files, 206 lines). A fix to one would have left the other silently stale,
-  which is exactly the failure mode nobody notices until a user picks that
-  layout, so `service` now renders `webapp`'s stack templates through
-  `LayoutSpec.stack_templates`. Generated output is unchanged across all 36
-  profile × layout × stack combinations, verified against a pre-change baseline.
+  with the spec truth layer stored once in `templates/layouts/_shared/`.
+- `webapp` and `service` shipped two byte-identical copies of the app skeleton.
+  `service` now renders `webapp`'s stack templates through
+  `LayoutSpec.stack_templates`; generated output is unchanged.
 
 ## 0.2.2
 
