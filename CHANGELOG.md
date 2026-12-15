@@ -61,7 +61,9 @@ Released 2026-12-14.
   is live again", and nothing said the failed release might still be live.
   The contract is in the README now: `ok` is required and must be a boolean.
   A rollback that raises, or that leaves no boolean `ok`, is recorded as
-  failed with the reason, printed, and `ship` exits non-zero.
+  failed with the reason, printed, and `ship` exits non-zero. One that reports
+  `ok: false` with no `error` gets a message naming the missing reason, so
+  the failure is never printed as nothing at all.
 - The README said every release is named after the build's commit and `ship`
   refuses a project that has none. That holds for the `ssh` adapter only; the
   `local` adapter ships without a commit and names the release after the
@@ -76,15 +78,20 @@ Released 2026-12-14.
   check stayed current after the edit. `AGENTS.md` is compared with its
   committed version outside the block now: an edit there blocks `ship` like
   any other change, and sends the loop back to `verify`, committed or not.
-- Tests: the Python suite went from 263 to 288. Each fix has its regression:
+  This also holds for a project that is a subdirectory of a larger
+  repository: the committed copy is read with a pathspec anchored at the
+  repository top, so the loop's own phase block stays exempt there too.
+- Tests: the Python suite went from 263 to 291. Each fix has its regression:
   a text-body rollback re-probe on the adapter and through the CLI; an empty
   environment; `check` at `done`, before the spec is done, and with a green
   record to keep; a lazy import from `__init__`, from a method and from a
   role port; a port that cannot be instantiated; `init --force` on a project
   with another profile and role, and its refusals; a foreign directory beside
-  three kept releases on the real bash; a rollback that reports nothing, on
-  the CLI and on a project's own port; a retro with smaller headings; and an
-  edit outside the managed block, uncommitted and committed.
+  three kept releases on the real bash; a rollback that reports nothing, one
+  that reports `ok: false` without a reason, on the CLI and on a project's
+  own port; a retro with smaller headings; and an edit outside the managed
+  block, uncommitted and committed, in a project at the repository root and
+  in a subproject of a larger repository.
 
 ## 0.3.9
 

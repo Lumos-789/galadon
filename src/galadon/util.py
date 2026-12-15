@@ -174,7 +174,9 @@ def git_file_at(root: Path, context: GitContext, revision: str, relative: str) -
     """A file's content at `revision`; None when that revision does not have
     it as a file."""
     spec = f"{context.prefix}{relative}"
-    listed = _git(root, "ls-tree", "-z", revision, "--", spec)
+    # `git -C root` already resolves a pathspec against the project root; only
+    # `:(top)` anchors it at the repository top where `spec` starts.
+    listed = _git(root, "ls-tree", "-z", revision, "--", f":(top){spec}")
     if listed is None or listed.returncode != 0:
         detail = listed.stderr.strip() if listed is not None else "git is unavailable"
         raise GitError(f"git cannot list {spec} at {revision} in {root}: {detail}")

@@ -432,6 +432,26 @@ class VerificationBindingTests(unittest.TestCase):
 
         self.assertEqual(self.phase_and_next()[0], "verify")
 
+    def test_a_subproject_stays_green_after_next_rewrites_the_managed_block(self) -> None:
+        outer = self.tmp / "monorepo"
+        outer.mkdir()
+        project = outer / "services" / "demo"
+        code, out, err = run("init", "--path", str(project), "--layout", "webapp", "--stack", "python")
+        self.assertEqual(code, 0, out + err)
+        git(outer, "init")
+        commit_all(outer, "init")
+
+        self.assertEqual(run("check", "--path", str(project))[0], 0)
+        self.assertEqual(run("next", "--path", str(project))[0], 0)
+        code, out, err = run("next", "--path", str(project), "--json")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(json.loads(out)["phase"], "ship")
+
+        code, out, err = run("ship", "--path", str(project), "--dry-run", "--json")
+        self.assertEqual(code, 0, out + err)
+        refusals = json.loads(out).get("would_refuse", [])
+        self.assertFalse(any("AGENTS.md" in item for item in refusals), refusals)
+
     def test_deleting_a_checked_file_is_detected(self) -> None:
         extra = self.project / "src" / "demo" / "extra.py"
         extra.write_text("X = 1\n", encoding="utf-8")

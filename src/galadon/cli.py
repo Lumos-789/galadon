@@ -455,6 +455,10 @@ _UNREPORTED_ROLLBACK = (
     "rollback() reported no boolean `ok`: a DeployPort writes its outcome to "
     "release.metadata['rollback'], and one without `ok` true or false counts as failed"
 )
+_ROLLBACK_WITHOUT_REASON = (
+    "rollback() reported ok false without an error; it should name why in "
+    "release.metadata['rollback']['error']"
+)
 
 
 def _record_rollback(rollback: dict, release, error: str | None = None) -> None:
@@ -467,6 +471,8 @@ def _record_rollback(rollback: dict, release, error: str | None = None) -> None:
     if error is None and not isinstance(info.get("ok"), bool):
         error = _UNREPORTED_ROLLBACK
     rollback["ok"] = error is None and info["ok"] is True
+    if not rollback["ok"] and error is None and not rollback.get("error"):
+        error = _ROLLBACK_WITHOUT_REASON
     if error is not None:
         rollback["error"] = error
 

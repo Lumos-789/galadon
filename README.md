@@ -346,7 +346,9 @@ to return a `ProbeResult`; anything else counts as a failed probe.
 - `error` says why a rollback failed.
 
 A rollback that raises, or that leaves no boolean `ok`, is recorded as a
-failed rollback: `ship` prints it and exits non-zero.
+failed rollback: `ship` prints it and exits non-zero. A rollback that reports
+`ok: false` without an `error` gets a message naming the missing reason, so a
+failed rollback is never silent.
 
 A port may import the project's other modules when it is loaded, from
 `__init__`, or later from inside a method; they stay importable until the

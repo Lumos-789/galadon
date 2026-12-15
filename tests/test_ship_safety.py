@@ -348,6 +348,27 @@ class ShipWithAFakeAdapterTests(unittest.TestCase):
         self.assertEqual(released["rollback"]["version"], "good123")
         self.assertIn("release.metadata['rollback']", released["rollback"]["error"])
 
+    def test_a_rollback_reporting_ok_false_without_an_error_still_says_it_failed(self) -> None:
+        # The record had ok false and no error, and both output paths printed
+        # nothing about the rollback: the user saw only the probe failure.
+        class QuietFailureAdapter(FakeShipAdapter):
+            def rollback(self, ctx, release: Release) -> None:
+                self.rollback_calls += 1
+                release.metadata["rollback"] = {"ok": False, "version": "good123"}
+
+        from unittest import mock
+
+        with mock.patch("galadon.cli.adapter_for", return_value=QuietFailureAdapter()):
+            code, out, err = run("ship", "--path", str(self.project), "--env", "test")
+
+        self.assertEqual(code, 1)
+        self.assertIn("probe failed; rollback failed: ", err)
+        self.assertIn("reported ok false without an error", err)
+        self.assertIn("  rollback: failed: ", out)
+        released = record(self.project)
+        self.assertFalse(released["rollback"]["ok"])
+        self.assertIn("reported ok false without an error", released["rollback"]["error"])
+
 
 class LocalShipSafetyTests(unittest.TestCase):
     """The real local adapter, no mocks: what `ship` does to a project."""

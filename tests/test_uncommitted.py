@@ -211,6 +211,34 @@ class UncommittedPathsTests(unittest.TestCase):
         (sub / "src" / "new.py").write_text("VALUE = 2\n", encoding="utf-8")
         self.assertEqual(uncommitted_paths(sub, config), ["src/new.py"])
 
+    def test_the_managed_block_of_agents_md_is_loop_owned_in_a_subproject(self) -> None:
+        # The pathspec carried the repository prefix while git already ran with
+        # the project root as cwd, so the doubled path never matched and the
+        # loop read its own phase block as an uncommitted change.
+        outer = self.tmp / "nested-monorepo"
+        outer.mkdir()
+        git(outer, "init")
+        sub = self.copy_config(outer / "services" / "demo")
+        agents = sub / "AGENTS.md"
+        agents.write_text(
+            "# agents\n\n<!-- galadon:begin -->\n- phase: build\n<!-- galadon:end -->\n",
+            encoding="utf-8",
+        )
+        git(outer, "add", "-A")
+        self.commit(outer, "base")
+        config = load_config(sub)
+
+        agents.write_text(
+            agents.read_text(encoding="utf-8").replace("- phase: build", "- phase: verify"),
+            encoding="utf-8",
+        )
+        self.assertEqual(uncommitted_paths(sub, config), [])
+
+        agents.write_text(
+            agents.read_text(encoding="utf-8") + "- a rule nobody checked\n", encoding="utf-8"
+        )
+        self.assertEqual(uncommitted_paths(sub, config), ["AGENTS.md"])
+
     def copy_config(self, path: Path) -> Path:
         path.mkdir(parents=True)
         (path / "galadon.yaml").write_text(
